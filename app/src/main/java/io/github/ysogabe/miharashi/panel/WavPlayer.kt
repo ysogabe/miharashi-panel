@@ -18,6 +18,9 @@ internal interface PcmTrack {
     /** 再生済みのフレーム数(`playbackHeadPosition`) */
     val playedFrames: Int
 
+    /** 実際に確保された出力バッファの大きさ(バイト)。不明・フェイクは 0 */
+    val bufferBytes: Int get() = 0
+
     /** 書き込み済みを最後まで鳴らして止める(ストリームの `stop()`) */
     fun stopAfterDrain()
 
@@ -31,10 +34,22 @@ internal fun interface PcmTrackFactory {
     fun create(sampleRate: Int, bufferBytes: Int): PcmTrack?
 }
 
-internal class AudioTrackOutput(private val track: AudioTrack) : PcmTrack {
+internal class AudioTrackOutput(
+    private val track: AudioTrack,
+    private val allocatedBufferBytes: Int = 0,
+) : PcmTrack {
     override fun play() = track.play()
     override fun write(data: ByteArray, offset: Int, length: Int): Int = track.write(data, offset, length)
     override val playedFrames: Int get() = track.playbackHeadPosition
+    override val bufferBytes: Int
+        get() {
+            val fromTrack = try {
+                track.bufferSizeInFrames * 2
+            } catch (_: Exception) {
+                0
+            }
+            return maxOf(allocatedBufferBytes, fromTrack)
+        }
     override fun stopAfterDrain() = track.stop()
     override fun stopNow() {
         track.pause()
@@ -53,20 +68,21 @@ internal class AudioTrackOutput(private val track: AudioTrack) : PcmTrack {
         fun factory() = PcmTrackFactory { sampleRate, bufferBytes ->
             val minBuffer = AudioTrack.getMinBufferSize(sampleRate, AudioFormat.CHANNEL_OUT_MONO, AudioFormat.ENCODING_PCM_16BIT)
             if (minBuffer <= 0) return@PcmTrackFactory null
+            val allocBytes = maxOf(minBuffer, bufferBytes)
             val track = AudioTrack.Builder()
                 .setAudioAttributes(ATTRIBUTES)
                 .setAudioFormat(
                     AudioFormat.Builder().setSampleRate(sampleRate).setChannelMask(AudioFormat.CHANNEL_OUT_MONO)
                         .setEncoding(AudioFormat.ENCODING_PCM_16BIT).build(),
                 )
-                .setBufferSizeInBytes(maxOf(minBuffer, bufferBytes))
+                .setBufferSizeInBytes(allocBytes)
                 .setTransferMode(AudioTrack.MODE_STREAM)
                 .build()
             if (track.state != AudioTrack.STATE_INITIALIZED) {
                 try { track.release() } catch (_: Exception) { }
                 return@PcmTrackFactory null
             }
-            AudioTrackOutput(track)
+            AudioTrackOutput(track, allocBytes)
         }
     }
 }
@@ -155,7 +171,8 @@ class WavPlayer internal constructor(
                 return
             }
             if (run.cancelled) return
-            val track = trackFactory.create(info.sampleRate, BUFFER_BYTES) ?: return
+            val requestedBuffer = minOf(BUFFER_BYTES, maxOf(MIN_BUFFER_BYTES, info.dataBytes / 2))
+            val track = trackFactory.create(info.sampleRate, requestedBuffer) ?: return
             if (!publishTrack(run, track)) { // 作成の間に止められた: 作ったその場で止めて release
                 releaseTrack(track)
                 return
@@ -177,6 +194,26 @@ class WavPlayer internal constructor(
                 }
                 zeroWrites = 0
                 offset += n
+            }
+            if (run.cancelled) return
+            // MODE_STREAM は確保したバッファが満たされるまで再生を開始しない端末があるため、短尺 WAV は無音で不足分を埋める
+            val padBytes = (track.bufferBytes - info.dataBytes).coerceAtLeast(0)
+            if (padBytes > 0) {
+                val silence = ByteArray(minOf(WRITE_STEP, padBytes))
+                var padRemaining = padBytes
+                var padZeroWrites = 0
+                while (padRemaining > 0 && !run.cancelled) {
+                    val n = track.write(silence, 0, minOf(silence.size, padRemaining))
+                    if (run.cancelled) return
+                    if (n < 0) return
+                    if (n == 0) {
+                        if (++padZeroWrites > MAX_ZERO_WRITES) return
+                        sleepMs(POLL_MS)
+                        continue
+                    }
+                    padZeroWrites = 0
+                    padRemaining -= n
+                }
             }
             if (run.cancelled) return
             // 書いたぶんが鳴り終わるまで、**再生中のまま**待つ(実機の AudioTrack は stop 後の再生位置を 0 に戻すので、stop より前に見る)。
@@ -276,6 +313,7 @@ class WavPlayer internal constructor(
 
     private companion object {
         const val BUFFER_BYTES = 32 * 1024
+        const val MIN_BUFFER_BYTES = 4 * 1024
         const val WRITE_STEP = 4 * 1024
         const val POLL_MS = 20L
         const val MAX_ZERO_WRITES = 100

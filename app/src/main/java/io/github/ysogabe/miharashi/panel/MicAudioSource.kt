@@ -6,6 +6,9 @@ import android.content.pm.PackageManager
 import android.media.AudioFormat
 import android.media.AudioRecord
 import android.media.MediaRecorder
+import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
 
 /**
@@ -47,17 +50,20 @@ internal class AudioRecordRecorder(private val record: AudioRecord) : Recorder {
     override fun release() = record.release()
 
     companion object {
-        /** 16 kHz / mono / PCM16。`VOICE_RECOGNITION` を先に、作れなければ `MIC` で作る */
-        fun create(): Recorder? {
+        /** 指定した周波数 / 塊の大きさ / mono / PCM16。`VOICE_RECOGNITION` を先に、作れなければ `MIC` で作る */
+        fun create(
+            sampleRateHz: Int = VoiceLimits.SAMPLE_RATE,
+            chunkBytes: Int = MicAudioSource.CHUNK_BYTES,
+        ): Recorder? {
             val minBuffer = AudioRecord.getMinBufferSize(
-                VoiceLimits.SAMPLE_RATE, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT,
+                sampleRateHz, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT,
             )
             if (minBuffer <= 0) return null
-            val bufferBytes = maxOf(minBuffer, MicAudioSource.CHUNK_BYTES * 4)
+            val bufferBytes = maxOf(minBuffer, chunkBytes * 4)
             for (source in intArrayOf(MediaRecorder.AudioSource.VOICE_RECOGNITION, MediaRecorder.AudioSource.MIC)) {
                 val record = try {
                     AudioRecord(
-                        source, VoiceLimits.SAMPLE_RATE, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT, bufferBytes,
+                        source, sampleRateHz, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT, bufferBytes,
                     )
                 } catch (_: Exception) { // IllegalArgumentException / UnsupportedOperationException など
                     continue
@@ -104,10 +110,17 @@ class MicAudioSource internal constructor(
     private val nowNs: () -> Long = System::nanoTime,
     private val sleepMs: (Long) -> Unit = { Thread.sleep(it) },
     private val threadFactory: (Runnable) -> Thread = { r -> Thread(r, "daidai-mic").apply { isDaemon = true } },
+    private val chunkBytes: Int = CHUNK_BYTES,
 ) : AudioSource {
     constructor(context: Context) : this(
         hasPermission = { context.checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED },
         recorderFactory = RecorderFactory { AudioRecordRecorder.create() },
+    )
+
+    constructor(context: Context, sampleRateHz: Int, chunkSamples: Int) : this(
+        hasPermission = { context.checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED },
+        recorderFactory = RecorderFactory { AudioRecordRecorder.create(sampleRateHz, chunkSamples * 2) },
+        chunkBytes = chunkSamples * 2,
     )
 
     private val lock = Any()
@@ -118,6 +131,9 @@ class MicAudioSource internal constructor(
 
     /** [stop] のたびに進む取消の番号。[start] は開始時の値を控え、変わっていたら(実行中に stop された)静かに中止する */
     private val stopEpoch = AtomicInteger()
+
+    /** 解放処理中の録音を追跡する(物理 release 完了を待機する [awaitReleased] 用) */
+    private val activeReleases = CopyOnWriteArrayList<CountDownLatch>()
 
     override val recording: Boolean get() = current?.isRecording == true
 
@@ -167,19 +183,37 @@ class MicAudioSource internal constructor(
             return
         }
         // 公開。取消の確認と公開を同じロックで行うので、stop は「公開前に番号が進む(ここで弾く)」か「公開後に current を取って止める」のどちらか
+        var cancelLatch: CountDownLatch? = null
         val published = synchronized(lock) {
-            if (cancelled()) false else { current = recorder; true }
+            if (cancelled()) {
+                cancelLatch = CountDownLatch(1).also { activeReleases.add(it) }
+                false
+            } else {
+                current = recorder
+                true
+            }
         }
         if (!published) { // 開始の最中に取消された: 開始したものを直ちに止めて release(onError なし)
-            stopAndRelease(recorder)
+            val latch = cancelLatch!!
+            try {
+                stopAndRelease(recorder)
+            } finally {
+                latch.countDown()
+                activeReleases.remove(latch)
+            }
             return
         }
         try {
             threadFactory(Runnable { readLoop(recorder, onPcm, onError) }).start()
         } catch (_: Exception) {
-            val mine = synchronized(lock) { (current === recorder).also { if (it) current = null } }
-            if (mine) { // stop が先に取っていたら、止めて release 済み(静かに戻る)
-                stopAndRelease(recorder)
+            val latch = takeIfCurrentForRelease(recorder)
+            if (latch != null) { // stop が先に取っていたら、止めて release 済み(静かに戻る)
+                try {
+                    stopAndRelease(recorder)
+                } finally {
+                    latch.countDown()
+                    activeReleases.remove(latch)
+                }
                 report(VoiceErrorCode.MIC_UNAVAILABLE)
             }
         }
@@ -187,8 +221,46 @@ class MicAudioSource internal constructor(
 
     override fun stop() {
         stopEpoch.incrementAndGet() // 実行中の start を取り消す(待たない)。この番号の更新が、公開の確認(synchronized)より前に見える
-        val recorder = synchronized(lock) { current.also { current = null } } ?: return // lock は current の入れ替えの間だけ
-        stopAndRelease(recorder)
+        val (recorder, latch) = takeCurrentForRelease() ?: return // lock は current の入れ替えの間だけ
+        try {
+            stopAndRelease(recorder)
+        } finally {
+            latch.countDown()
+            activeReleases.remove(latch)
+        }
+    }
+
+    /** 進行中の `AudioRecord.stop()` / `release()` が終わるまで最大 [timeoutMs] 待つ */
+    internal fun awaitReleased(timeoutMs: Long = 2_000L) {
+        val deadlineNs = System.nanoTime() + timeoutMs * 1_000_000L
+        while (true) {
+            val pending = activeReleases.toList()
+            if (pending.isEmpty()) return
+            for (latch in pending) {
+                val remainingNs = deadlineNs - System.nanoTime()
+                if (remainingNs <= 0L) return
+                try {
+                    latch.await(remainingNs, TimeUnit.NANOSECONDS)
+                } catch (_: InterruptedException) {
+                    Thread.currentThread().interrupt()
+                    return
+                }
+            }
+        }
+    }
+
+    private fun takeCurrentForRelease(): Pair<Recorder, CountDownLatch>? = synchronized(lock) {
+        val recorder = current ?: return null
+        current = null
+        val latch = CountDownLatch(1)
+        activeReleases.add(latch)
+        recorder to latch
+    }
+
+    private fun takeIfCurrentForRelease(recorder: Recorder): CountDownLatch? = synchronized(lock) {
+        if (current !== recorder) return null
+        current = null
+        CountDownLatch(1).also { activeReleases.add(it) }
     }
 
     /** `AudioRecord.stop()` → `release()`(stop が例外でも必ず release)。呼び出したスレッドで行う */
@@ -204,11 +276,11 @@ class MicAudioSource internal constructor(
 
     /** 読み取りスレッド。[current] がこの録音でなくなったら(stop された)、何も呼ばずに終わる */
     private fun readLoop(recorder: Recorder, onPcm: (ByteArray) -> Unit, onError: (VoiceErrorCode) -> Unit) {
-        val buffer = ByteArray(CHUNK_BYTES)
+        val buffer = ByteArray(chunkBytes)
         var zeroSinceNs = -1L
         while (current === recorder) {
             val n = try {
-                recorder.read(buffer, CHUNK_BYTES)
+                recorder.read(buffer, chunkBytes)
             } catch (_: Exception) {
                 -1
             }
@@ -237,9 +309,13 @@ class MicAudioSource internal constructor(
 
     /** 録音中の読み取りの失敗: 止めて release してから知らせる(まだ自分の録音のときだけ) */
     private fun failReading(recorder: Recorder, onError: (VoiceErrorCode) -> Unit) {
-        val mine = synchronized(lock) { (current === recorder).also { if (it) current = null } }
-        if (!mine) return
-        stopAndRelease(recorder)
+        val latch = takeIfCurrentForRelease(recorder) ?: return
+        try {
+            stopAndRelease(recorder)
+        } finally {
+            latch.countDown()
+            activeReleases.remove(latch)
+        }
         onError(VoiceErrorCode.MIC_UNAVAILABLE)
     }
 

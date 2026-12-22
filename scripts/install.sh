@@ -7,15 +7,18 @@
 #   ... --sleep-minutes 3                        # 触らずに消灯するまでの分(0 = 消灯しない)
 #   ... --daidai-url http://192.168.0.132:8800 --daidai-token-file daidai.token
 #                                                # だいだい連携(ブリッジ)の接続先とトークン。panel のトークンとは別の値にする
-#   ... --daidai-url ''                          # 音声機能を止める(daidai_url を空にする。マイクは開かなくなる)
+#   ... --daidai-url ''                          # 音声機能を止める(ブリッジ経路のとき。経路によらない停止は --voice-route off)
+#   ... --voice-route muse|bridge|off            # 画面 B の音声経路を指定する(既定は muse)
+#   ... --muse-sdk-token-file muse.token         # Muse の SDK トークン(mgst_...、48 文字)を files/muse/sdk_token.in へ渡す
 #   ./scripts/install.sh --home                  # ランチャー(HOME)にも指定する
 #   ./scripts/install.sh --dry-run ...           # 実行する adb コマンドを表示するだけ(端末には触れない。トークンは伏せ字)
 #
 # 設定の書き込みは**指定した項目だけ**差し替える。端末の shared_prefs/panel.xml を先に読み、指定していない既存の設定
-# (url, token, sleep_minutes, daidai_* など)はそのまま残す。ファイルがなければ新しく作る。
+# (url, token, sleep_minutes, daidai_*, voice_route など)はそのまま残す。ファイルがなければ新しく作る。
 # トークンはコマンド行に出さず、標準入力で渡す。
 #
-# マイクを止める方法(R16): ① 本体のマイクオフスイッチ ② `--daidai-url ''` で音声機能を止める
+# マイクを止める方法(R16 / R42): ① 本体のマイクオフスイッチ ② `--voice-route off` で経路によらず音声機能を止める
+# (ブリッジ経路のみなら `--daidai-url ''` でも止まる)
 # ③ adb shell pm revoke io.github.ysogabe.miharashi.panel android.permission.RECORD_AUDIO
 set -eu
 
@@ -28,11 +31,14 @@ SLEEP=
 DURL=
 DURL_SET=0
 DTOKEN_FILE=
+VOICE_ROUTE=
+VOICE_ROUTE_SET=0
+MUSE_SDK_TOKEN_FILE=
 HOME_APP=0
 DRY=0
 
 usage() {
-    echo "usage: $0 [--url URL] [--token-file FILE] [--sleep-minutes N] [--daidai-url URL] [--daidai-token-file FILE] [--home] [--dry-run]" >&2
+    echo "usage: $0 [--url URL] [--token-file FILE] [--sleep-minutes N] [--daidai-url URL] [--daidai-token-file FILE] [--voice-route muse|bridge|off] [--muse-sdk-token-file FILE] [--home] [--dry-run]" >&2
     exit 2
 }
 
@@ -47,6 +53,8 @@ while [ $# -gt 0 ]; do
         --sleep-minutes) need_value $# "$1"; SLEEP=$2; shift 2 ;;
         --daidai-url) need_value $# "$1"; DURL=$2; DURL_SET=1; shift 2 ;;
         --daidai-token-file) need_value $# "$1"; DTOKEN_FILE=$2; shift 2 ;;
+        --voice-route) need_value $# "$1"; VOICE_ROUTE=$2; VOICE_ROUTE_SET=1; shift 2 ;;
+        --muse-sdk-token-file) need_value $# "$1"; MUSE_SDK_TOKEN_FILE=$2; shift 2 ;;
         --home) HOME_APP=1; shift ;;
         --dry-run) DRY=1; shift ;;
         -h|--help) usage ;;
@@ -158,6 +166,23 @@ if [ -n "$SLEEP" ]; then
     esac
 fi
 
+if [ "$VOICE_ROUTE_SET" = 1 ]; then
+    case "$VOICE_ROUTE" in
+        muse|bridge|off) ;;
+        *) echo "--voice-route は muse / bridge / off のどれか" >&2; exit 2 ;;
+    esac
+fi
+
+MUSE_SDK_TOKEN=
+if [ -n "$MUSE_SDK_TOKEN_FILE" ]; then
+    MUSE_SDK_TOKEN=$(read_token "$MUSE_SDK_TOKEN_FILE")
+    [ -n "$MUSE_SDK_TOKEN" ] || { echo "--muse-sdk-token-file が空" >&2; exit 2; }
+    if ! printf '%s' "$MUSE_SDK_TOKEN" | LC_ALL=C grep -Eq '^mgst_[A-Za-z0-9_-]{42}[AEIMQUYcgkosw048]$'; then
+        echo "--muse-sdk-token-file の形式が不正(mgst_ で始まる 48 文字の SDK トークンを指定する)" >&2
+        exit 2
+    fi
+fi
+
 DTOKEN=
 if [ -n "$DTOKEN_FILE" ]; then
     DTOKEN=$(read_token "$DTOKEN_FILE")
@@ -264,7 +289,7 @@ adb_run shell appops set "$PKG" SYSTEM_ALERT_WINDOW allow
 adb_run shell pm grant "$PKG" android.permission.RECORD_AUDIO ||
     echo "警告: RECORD_AUDIO を許可できなかった。音声機能は『マイクの権限がありません』になる(adb shell pm grant $PKG android.permission.RECORD_AUDIO)" >&2
 
-if [ -n "$URL" ] || [ -n "$TOKEN" ] || [ -n "$SLEEP" ] || [ "$DURL_SET" = 1 ] || [ -n "$DTOKEN" ]; then
+if [ -n "$URL" ] || [ -n "$TOKEN" ] || [ -n "$SLEEP" ] || [ "$DURL_SET" = 1 ] || [ -n "$DTOKEN" ] || [ -n "$VOICE_ROUTE" ]; then
     adb_run shell am force-stop "$PKG"
 
     existing=
@@ -317,6 +342,7 @@ if [ -n "$URL" ] || [ -n "$TOKEN" ] || [ -n "$SLEEP" ] || [ "$DURL_SET" = 1 ] ||
             [ -z "$SLEEP" ] || drop="$drop sleep_minutes"
             [ "$DURL_SET" = 0 ] || drop="$drop daidai_url"
             [ -z "$DTOKEN" ] || drop="$drop daidai_token"
+            [ -z "$VOICE_ROUTE" ] || drop="$drop voice_route"
             # 差し替える項目の行を落とす(キーは引用符つきで照合するので、url が daidai_url に当たらない)
             awk -v keys="$drop" 'BEGIN { n = split(keys, a, " "); for (i = 1; i <= n; i++) pat[i] = "name=\"" a[i] "\"" }
                 { skip = 0; for (i = 1; i <= n; i++) if (index($0, pat[i])) skip = 1; if (!skip) print }'
@@ -339,6 +365,7 @@ if [ -n "$URL" ] || [ -n "$TOKEN" ] || [ -n "$SLEEP" ] || [ "$DURL_SET" = 1 ] ||
             if [ "${1:-}" = mask ]; then printf '    <string name="daidai_token">%s</string>\n' '***'
             else printf '    <string name="daidai_token">%s</string>\n' "$DTOKEN"; fi
         fi
+        if [ -n "$VOICE_ROUTE" ]; then printf '    <string name="voice_route">%s</string>\n' "$VOICE_ROUTE"; fi
         printf '%s\n' '</map>'
     }
 
@@ -358,6 +385,21 @@ if [ -n "$URL" ] || [ -n "$TOKEN" ] || [ -n "$SLEEP" ] || [ "$DURL_SET" = 1 ] ||
             echo "設定を書き込んだ(指定した項目だけ。ほかの既存の設定は残した)"
         else
             echo "端末の $PREFS への書き込みに失敗した(接続が切れたか、端末側の確認が通らなかった)。既存の設定は変えていない。もう一度実行する" >&2
+            exit 1
+        fi
+    fi
+fi
+
+if [ -n "$MUSE_SDK_TOKEN" ]; then
+    SDK_WRITE_CMD="run-as $PKG sh -c 'mkdir -p files/muse && cat > files/muse/sdk_token.in.tmp && [ \"\$(wc -c < files/muse/sdk_token.in.tmp)\" -eq 48 ] && mv files/muse/sdk_token.in.tmp files/muse/sdk_token.in || { rm -f files/muse/sdk_token.in.tmp; exit 1; }'"
+    if [ "$DRY" = 1 ]; then
+        adb_run shell "$SDK_WRITE_CMD"
+        echo "  (標準入力で Muse SDK トークンを渡す: *** (48 文字)。一時ファイルへ書いてから mv)"
+    else
+        if printf '%s' "$MUSE_SDK_TOKEN" | adb shell "$SDK_WRITE_CMD"; then
+            echo "Muse SDK トークンを渡した(起動・前面復帰時に暗号化して取り込まれ、平文は消える)"
+        else
+            echo "端末への Muse SDK トークンの書き込みに失敗した" >&2
             exit 1
         fi
     fi

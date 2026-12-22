@@ -319,4 +319,52 @@ class WavPlayerTest {
         val after = listOf(context.filesDir, context.cacheDir).flatMap { it.walkTopDown().filter { f -> f.isFile }.toList() }
         assertEquals(before, after)
     }
+
+    @Test fun startChimeRequestsHalfDataLengthBufferBelowFullDataSize() {
+        val chime = StartChime.wav()
+        val dataBytes = WavValidator.validate(chime).dataBytes
+        assertEquals(19_200, dataBytes)
+        val requestedBuffers = mutableListOf<Int>()
+        val track = FakeTrack()
+        val p = WavPlayer(
+            audioManager,
+            PcmTrackFactory { sampleRate, bufferBytes ->
+                assertEquals(24_000, sampleRate)
+                requestedBuffers += bufferBytes
+                track
+            },
+            sleepMs = { Thread.sleep(1) },
+        )
+        assertEquals(true, p.playAndWait(chime))
+        assertEquals(listOf(9_600), requestedBuffers)
+        assertTrue(requestedBuffers.single() < dataBytes)
+    }
+
+    @Test fun shortWavPadsSilenceUpToAllocatedBufferAndCompletesAtRealFrameCount() {
+        val shortWav = WavFixtures.wav(sampleRate = 24_000, dataBytes = 1_200)
+        val chunks = mutableListOf<ByteArray>()
+        var observedStopTargetCheck = -1
+        val track = object : PcmTrack {
+            override val bufferBytes: Int = 4_096
+            override fun play() {}
+            override fun write(data: ByteArray, offset: Int, length: Int): Int {
+                chunks += data.copyOfRange(offset, offset + length)
+                return length
+            }
+            override val playedFrames: Int
+                get() {
+                    observedStopTargetCheck = chunks.sumOf { it.size }
+                    return 600 // dataBytes / 2 のみで終了すること
+                }
+            override fun stopAfterDrain() {}
+            override fun stopNow() {}
+            override fun release() {}
+        }
+        val p = WavPlayer(audioManager, PcmTrackFactory { _, _ -> track }, sleepMs = { Thread.sleep(1) })
+        assertEquals(true, p.playAndWait(shortWav))
+        val allBytes = chunks.fold(ByteArray(0)) { acc, part -> acc + part }
+        assertEquals(4_096, allBytes.size)
+        assertEquals(4_096, observedStopTargetCheck)
+        assertTrue("末尾の不足分がゼロ無音で埋められる", allBytes.copyOfRange(1_200, 4_096).all { it == 0.toByte() })
+    }
 }

@@ -44,6 +44,26 @@ interface VoiceRuntime {
 
     /** 取り消してから、スレッドなどを片づける。以後は使えない */
     fun close()
+
+    /** 1 回の通話の中で複数往復を自分で数えて終える実装(Muse 直結)なら true */
+    val selfPaced: Boolean get() = false
+
+    /** 返答の再生を止めて割り込む(Muse 直結のタップ割り込み)。既定は何もしない */
+    fun interrupt() {}
+}
+
+object MuseEndReason {
+    const val NO_SPEECH = AutoSwitchPolicy.REASON_NO_SPEECH
+    const val DONE = "done"
+    const val LIMIT_TURNS = "limit_turns"
+    const val LIMIT_DURATION = "limit_duration"
+    const val LIMIT_DURATION_NO_SPEECH = "limit_duration_no_speech"
+    const val REMOTE_END = "remote_end"
+    const val REMOTE_END_NO_SPEECH = "remote_end_no_speech"
+    const val PRESENCE_LOST = "presence_lost"
+    const val CANCELLED = "cancelled"
+    const val PRE_MIC_ERROR = "pre_mic_error"
+    const val ERROR = "error"
 }
 
 fun interface VoiceRuntimeFactory {
@@ -121,11 +141,16 @@ class DaidaiVoice(
     private val wallClockMs: () -> Long = System::currentTimeMillis,
     /** その時刻のタイムゾーンの UTC からのずれ(`TimeZone.getDefault()`。`PanelView.tzOffsetMs` と同じ) */
     private val tzOffsetMs: (Long) -> Long = { TimeZone.getDefault().getOffset(it).toLong() },
+    private val availability: () -> VoiceAvailability = { VoiceAvailability.forBridgeOnly(settings()) },
+    private val museRuntimeFactory: ((VoiceSessionListener) -> VoiceRuntime)? = null,
 ) : DaidaiEntryListener, PageListener {
     private var runtime: VoiceRuntime? = null
     private var runtimeListener: Listener? = null
-    private var runtimeKey: Pair<String, String>? = null
+    private var runtimeKey: Pair<String, Any?>? = null
     private var runtimeId = 0
+
+    /** selfPaced の自動起動回数を 1 会話世代あたり 1 回に抑える印(メインスレッドだけ) */
+    private val countedSelfPacedGens = ArrayDeque<Long>()
 
     /** 挨拶の置き場と、その接続先 */
     private var cues: CueSource? = null
@@ -216,6 +241,7 @@ class DaidaiVoice(
                 voice = s.state, transcript = s.transcript, reply = s.reply, error = s.error, diagnostics = s.diagnostics,
                 micActive = s.micActive, noticePose = s.noticePose ?: baseUi.noticePose, cuePlaying = s.cuePlaying,
                 brain = s.brain, preparing = s.preparing, brainAck = s.brainAck,
+                prepPhase = s.prepPhase, inCall = s.inCall, museError = s.museError,
             ),
         )
     }
@@ -276,20 +302,21 @@ class DaidaiVoice(
     }
 
     private fun startSession(entry: DaidaiEntry) {
+        val avail = availability()
+        if (!avail.canStart) return
         val s = settings()
-        if (!s.isConfigured()) return
         val reason = when (entry.reason) {
             PageReason.SWIPE -> StartReason.SWIPE
             PageReason.AUTO_NOTICE -> StartReason.NOTIFICATION
             else -> return
         }
-        val rt = ensureRuntime(s) ?: return
-        ensureCues(s)?.refreshIfDue() // 失敗のあとなら取り直す(待たない。挨拶はセッションが作成のあとに引くので、作成の往復のあいだに終われば今回から使える)
+        val rt = ensureRuntime(avail, s) ?: return
+        if (avail.shouldFetchGreeting) ensureCues(s)?.refreshIfDue() else disposeCues() // 失敗のあとなら取り直す(待たない。ブリッジ経路のみ)
         endConversation() // 前の会話が残っていれば先に終える(世代を進め、ハンドルがあれば終わりの通知)
         rt.cancel() // 念のため(進行中のものは start が無視するので、必ず空にしてから)
         val origin = if (entry.reason == PageReason.AUTO_NOTICE) Origin.AUTO_NOTICE else Origin.SWIPE
         val c = beginConversation(origin, reason, entry.noticeId, entry.autoStarted)
-        rt.start(firstTurnRequest(c))
+        rt.start(firstTurnRequest(c, rt.selfPaced))
     }
 
     /** 新しい会話を始める(世代を進める)。最初の往復の番号を 1 にする */
@@ -304,11 +331,17 @@ class DaidaiVoice(
         return c
     }
 
-    /** 最初の往復の要求: `conversation: {}`(新しい会話)、通常の無発話の待ち、`follow = false`、開始の合図つき(段 G) */
-    private fun firstTurnRequest(c: Conversation) = TurnRequest(
-        c.reason, c.noticeId, c.autoStarted, conversation = ConversationParam(null), follow = false, tag = TurnTag(c.gen, 1),
-        cue = cuePlan(c.origin),
-    )
+    /** 最初の往復の要求: ブリッジは `conversation: {}` と開始の合図つき、`selfPaced` は null(単一の通話) */
+    private fun firstTurnRequest(c: Conversation, selfPaced: Boolean) = if (selfPaced) {
+        TurnRequest(
+            c.reason, c.noticeId, c.autoStarted, conversation = null, follow = false, tag = TurnTag(c.gen, 1), cue = null,
+        )
+    } else {
+        TurnRequest(
+            c.reason, c.noticeId, c.autoStarted, conversation = ConversationParam(null), follow = false, tag = TurnTag(c.gen, 1),
+            cue = cuePlan(c.origin),
+        )
+    }
 
     /** 会話の起点から合図を選ぶ(段 G)。挨拶の WAV が無ければ `greeting = null`(セッションがチャイムに戻す) */
     private fun cuePlan(origin: Origin): StartCuePlan {
@@ -356,17 +389,26 @@ class DaidaiVoice(
         val rt = runtime ?: return
         if (snapshot?.state != VoiceState.ERROR) return
         if (pages.settledPage != Page.B || pages.userBusy) return
-        if (!settings().isConfigured()) return
+        val avail = availability()
+        if (!avail.canStart || runtimeKey != avail.runtimeKey) return
         // 直前のタップの再試行が、まだ始まった(進行中のスナップショットが届いた)ことを確かめられていない間の 2 回目のタップ。
         // 二重に新しい会話を作ると、進行中の往復の印と今の会話の世代が食い違い、会話が終わらなくなる
         conversation?.let { if (it.origin == Origin.RETRY && !it.sawActive) return }
         val reason = lastReason ?: return
-        ensureCues(settings())?.refreshIfDue()
-        // 再試行は利用者の操作で、**新しい会話**にする(世代を進め、`conversation: {}` から)。autoStarted = false なので、
+        if (avail.shouldFetchGreeting) ensureCues(settings())?.refreshIfDue() else disposeCues()
+        // 再試行は利用者の操作で、**新しい会話**にする(世代を進め、ブリッジは `conversation: {}` から)。autoStarted = false なので、
         // 自動切替の歯止めには数えず、照度が取れなくても続く(S2-U9)。ホストへの reason と notice_id は直前の会話の値のまま
         endConversation()
         val c = beginConversation(Origin.RETRY, reason, lastNoticeId, autoStarted = false)
-        rt.retry(firstTurnRequest(c))
+        rt.retry(firstTurnRequest(c, rt.selfPaced))
+    }
+
+    /** ERROR 以外の状態での画面タップ(Muse 直結では返答中の割り込み) */
+    fun onVoiceTapped() {
+        val rt = runtime ?: return
+        if (pages.settledPage != Page.B || pages.userBusy) return
+        if (snapshot?.state == VoiceState.ERROR) return
+        rt.interrupt()
     }
 
     // ---- 止める
@@ -380,13 +422,20 @@ class DaidaiVoice(
         rt.stopMicNow()
     }
 
-    /** `onResume`: 常に A から始まる。何も開始しない。接続先(URL・トークン)が変わっていたら、古いセッションを捨てる */
+    /** `onResume`: 常に A から始まる。何も開始しない。経路や接続先が変わっていたら、古いセッションを捨てる */
     fun onResume() {
         cancel()
-        val key = runtimeKey
-        if (runtime != null && key != settings().key()) disposeRuntime()
-        // 挨拶は最初の入場より前に取っておく(接続先が変わっていれば作り直す。未設定なら捨てる)
-        ensureCues(settings())?.refreshIfDue()
+        val avail = availability()
+        if (runtime != null && runtimeKey != avail.runtimeKey) disposeRuntime()
+        // 挨拶は最初の入場より前に取っておく(ブリッジ経路のみ。それ以外は捨てる)
+        if (avail.shouldFetchGreeting) ensureCues(settings())?.refreshIfDue() else disposeCues()
+    }
+
+    /** 経路や Muse のペアリング状態が変わったときに呼ぶ。合わなくなったランタイムと挨拶の置き場を閉じる */
+    fun onAvailabilityChanged() {
+        val avail = availability()
+        if (runtime != null && runtimeKey != avail.runtimeKey) disposeRuntime()
+        if (!avail.shouldFetchGreeting) disposeCues()
     }
 
     /** `onPause`・破棄: 取り消してスレッドなどを片づける */
@@ -424,14 +473,24 @@ class DaidaiVoice(
         renderMerged()
     }
 
-    private fun ensureRuntime(s: DaidaiSettings): VoiceRuntime? {
-        val key = s.key()
+    private fun ensureRuntime(avail: VoiceAvailability, s: DaidaiSettings): VoiceRuntime? {
+        if (!avail.canStart) return null
+        val key = avail.runtimeKey
         if (runtime != null && runtimeKey == key) return runtime
         disposeRuntime()
         val id = ++runtimeId
         val listener = Listener(id)
         return try {
-            factory.create(s, listener).also { runtime = it; runtimeListener = listener; runtimeKey = key }
+            val rt = when (avail.route) {
+                VoiceRoute.MUSE -> museRuntimeFactory?.invoke(listener) ?: return null
+                VoiceRoute.BRIDGE -> factory.create(s, listener)
+                VoiceRoute.OFF -> return null
+            }
+            listener.selfPaced = rt.selfPaced
+            runtime = rt
+            runtimeListener = listener
+            runtimeKey = key
+            rt
         } catch (_: Exception) {
             null // 作れなければマイクは開かない(例外のメッセージは持ち出さない)
         }
@@ -510,7 +569,7 @@ class DaidaiVoice(
     private fun decide(c: Conversation, outcome: TurnOutcome): Verdict {
         if (!outcome.canContinue) return Verdict.END
         if (pages.settledPage != Page.B || !pages.bVisible) return Verdict.END
-        if (!settings().isConfigured()) return Verdict.END
+        if (!availability().canStart) return Verdict.END
         if (c.hostStop || c.turnsStarted >= MAX_TURNS || nowMs() >= c.startedAtMs + ACCEPT_WINDOW_MS) return Verdict.END_LIMITED
         return if (presenceAllows(c)) Verdict.CONTINUE else Verdict.END
     }
@@ -573,7 +632,7 @@ class DaidaiVoice(
         if (pages.settledPage != Page.B || !pages.bVisible) return endConversation()
         if (nowMs() >= c.startedAtMs + ACCEPT_WINDOW_MS) return endConversation(limited = true)
         val rt = runtime
-        if (rt == null || !settings().isConfigured()) return endConversation()
+        if (rt == null || !availability().canStart) return endConversation()
         if (!presenceAllows(c)) return endConversation()
         c.turnsStarted = turn
         c.currentTurn = turn
@@ -586,9 +645,76 @@ class DaidaiVoice(
         )
     }
 
+    private fun recordSelfPacedAutoStartOnMain(gen: Long, turn: Int, atMs: Long) {
+        if (turn > 1 || gen <= 0L || gen in countedSelfPacedGens) return
+        countedSelfPacedGens.addLast(gen)
+        if (countedSelfPacedGens.size > ENDED_HANDLES_MAX) countedSelfPacedGens.removeFirst()
+        policy.onAutoMicStarted(atMs)
+    }
+
+    private fun onSelfPacedEndedOnMain(id: Int, autoStarted: Boolean, reason: String, outcome: TurnOutcome, tag: TurnTag) {
+        // §3.2: selfPaced の終了は、歯止めに伝える前にランタイム・世代・重複を照合する
+        if (id != runtimeId) return
+        val c = conversation ?: return
+        if (tag.conversationGen != c.gen || tag.turn != 1 || c.decidedTurn >= 1) return
+        c.decidedTurn = 1
+        val auto = c.autoStarted
+        when (reason) {
+            MuseEndReason.NO_SPEECH -> {
+                policy.onSessionEnded(auto, AutoSwitchPolicy.REASON_NO_SPEECH)
+                endConversation(limited = false)
+            }
+            MuseEndReason.DONE -> {
+                policy.onSessionEnded(auto, MuseEndReason.DONE)
+                endConversation(limited = false)
+            }
+            MuseEndReason.LIMIT_TURNS, MuseEndReason.LIMIT_DURATION -> {
+                policy.onSessionEnded(auto, reason)
+                endConversation(limited = true)
+            }
+            MuseEndReason.LIMIT_DURATION_NO_SPEECH -> {
+                policy.onSessionEnded(auto, AutoSwitchPolicy.REASON_NO_SPEECH)
+                endConversation(limited = true)
+            }
+            MuseEndReason.REMOTE_END -> {
+                if (auto) {
+                    policy.onSessionEnded(true, reason)
+                    endConversation(limited = true)
+                } else {
+                    policy.onSessionEnded(false, reason)
+                    endConversation(limited = false)
+                }
+            }
+            MuseEndReason.REMOTE_END_NO_SPEECH -> {
+                if (auto) {
+                    policy.onSessionEnded(true, AutoSwitchPolicy.REASON_NO_SPEECH)
+                    endConversation(limited = true)
+                } else {
+                    endConversation(limited = false)
+                }
+            }
+            MuseEndReason.PRESENCE_LOST, MuseEndReason.CANCELLED, MuseEndReason.PRE_MIC_ERROR -> {
+                endConversation(limited = false)
+            }
+            else -> {
+                if (outcome == TurnOutcome.ERROR && (reason == MuseEndReason.ERROR || VoiceErrorCode.fromCode(reason) != null)) {
+                    policy.onSessionEnded(auto, reason)
+                    endConversation(limited = false)
+                } else if (auto) {
+                    policy.onSessionEnded(true, "unknown")
+                    endConversation(limited = true)
+                } else {
+                    endConversation(limited = false)
+                }
+            }
+        }
+    }
+
     // ---- セッションのスレッドからの通知(main へ戻す)
 
     private inner class Listener(private val id: Int) : VoiceSessionListener {
+        @Volatile var selfPaced: Boolean = false
+
         /** この runtime で 201 から受け取ったハンドル(セッションのスレッドで足し、メインで読む)。新しい 16 件 */
         private val seen = ArrayDeque<String>()
 
@@ -602,10 +728,15 @@ class DaidaiVoice(
 
         override fun onCueStarted(autoStarted: Boolean, tag: TurnTag, greeting: CueChoice?) {
             val startedAtMs = nowMs()
-            main.post { onCueStartedOnMain(greeting) }
+            if (!selfPaced) main.post { onCueStartedOnMain(greeting) }
             // 歯止め(R5): 合図の段があるセッションでは、マイクより前の「端末が喋り始めた」時点で数える(途中の取消でも数える)。
             // 合図は最初の往復にだけ付くが、念のため続きの往復の印(turn > 1)では数えない
-            if (autoStarted && tag.turn <= 1) main.post { policy.onAutoMicStarted(startedAtMs) }
+            if (autoStarted && tag.turn <= 1) {
+                main.post {
+                    if (selfPaced) recordSelfPacedAutoStartOnMain(tag.conversationGen, tag.turn, startedAtMs)
+                    else policy.onAutoMicStarted(startedAtMs)
+                }
+            }
         }
 
         override fun onMicOpened(autoStarted: Boolean, follow: Boolean, tag: TurnTag, cue: MicCue) {
@@ -622,7 +753,10 @@ class DaidaiVoice(
             // 歯止め(R5)に渡すのは会話の最初の往復だけ: 続きの往復(follow)のマイクはクールダウン・1 時間 6 回に数えない
             // 合図の段があったセッション(HEARD・FAILED)は、合図を鳴らし始めたときに数え済み
             if (autoStarted && !follow && cue == MicCue.NONE) {
-                main.post { policy.onAutoMicStarted(openedAtMs) }
+                main.post {
+                    if (selfPaced) recordSelfPacedAutoStartOnMain(tag.conversationGen, tag.turn, openedAtMs)
+                    else policy.onAutoMicStarted(openedAtMs)
+                }
             }
         }
 
@@ -639,9 +773,13 @@ class DaidaiVoice(
 
         override fun onEnded(autoStarted: Boolean, reason: String, outcome: TurnOutcome, tag: TurnTag) {
             main.post {
-                // 古い(作り直し前の)セッションの終了も、歯止めの記録としては数える。ただし渡すのは会話の最初の往復だけ(R5)
-                if (tag.turn <= 1) policy.onSessionEnded(autoStarted, reason)
-                if (id == runtimeId) onTurnEndedOnMain(tag, outcome)
+                if (selfPaced) {
+                    onSelfPacedEndedOnMain(id, autoStarted, reason, outcome, tag)
+                } else {
+                    // 古い(作り直し前の)セッションの終了も、歯止めの記録としては数える。ただし渡すのは会話の最初の往復だけ(R5)
+                    if (tag.turn <= 1) policy.onSessionEnded(autoStarted, reason)
+                    if (id == runtimeId) onTurnEndedOnMain(tag, outcome)
+                }
             }
         }
     }

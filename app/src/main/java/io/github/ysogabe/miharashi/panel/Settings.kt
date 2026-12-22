@@ -29,9 +29,10 @@ data class PanelSettings(
     val darkOff: Boolean,
     val darkLux: Float,
     val daidai: DaidaiSettings = DaidaiSettings(),
+    val voiceRoute: VoiceRoute = VoiceRoute.MUSE,
 ) {
     override fun toString() = "PanelSettings(url=$url, token=***, sleepMinutes=$sleepMinutes, autoBrightness=$autoBrightness, " +
-        "darkOff=$darkOff, darkLux=$darkLux, daidai=$daidai)"
+        "darkOff=$darkOff, darkLux=$darkLux, daidai=$daidai, voiceRoute=${voiceRoute.prefValue})"
 }
 
 /** 端末に保存するのは設定だけ(設計書 §5.6)。表示の状態は保存しない。 */
@@ -80,16 +81,32 @@ class Settings(context: Context) {
             )
         }
 
+    /** 音声の経路(設計書 §5.1)。未設定なら既定の MUSE、型不正・未知の値は OFF。 */
+    val voiceRoute: VoiceRoute
+        get() {
+            if (!prefs.contains(KEY_VOICE_ROUTE)) return VoiceRoute.MUSE
+            val raw = try {
+                prefs.getString(KEY_VOICE_ROUTE, null)
+            } catch (_: ClassCastException) {
+                return VoiceRoute.OFF
+            }
+            return VoiceRoute.parse(raw)
+        }
+
+    fun setVoiceRoute(route: VoiceRoute) {
+        prefs.edit().putString(KEY_VOICE_ROUTE, route.prefValue).apply()
+    }
+
     /** 今保存されている設定すべて。 */
-    fun load(): PanelSettings = PanelSettings(url, token, sleepMinutes, autoBrightness, darkOff, darkLux, daidai)
+    fun load(): PanelSettings = PanelSettings(url, token, sleepMinutes, autoBrightness, darkOff, darkLux, daidai, voiceRoute)
 
     /**
      * 入力検証後、一度の編集で全設定を保存する。検証に通らなければ何も保存せず [IllegalArgumentException]
-     * (メッセージにトークンの値は含まない)。だいだい連携の設定は今の値をそのまま残す。
+     * (メッセージにトークンの値は含まない)。だいだい連携の設定と音声経路は今の値をそのまま残す。
      * 残っただいだいのトークンが新しい panel のトークンと同じになる場合も拒否する。
      */
     fun save(url: String, token: String, minutes: Int, autoBrightness: Boolean, darkOff: Boolean, darkLux: Float) =
-        save(PanelSettings(url, token, minutes, autoBrightness, darkOff, darkLux, daidai))
+        save(PanelSettings(url, token, minutes, autoBrightness, darkOff, darkLux, daidai, voiceRoute))
 
     /** 入力検証後、一度の編集で全設定を保存する。検証に通らなければ何も保存せず [IllegalArgumentException]。 */
     fun save(s: PanelSettings) {
@@ -101,7 +118,8 @@ class Settings(context: Context) {
             .putString(KEY_DAIDAI_URL, normalizeDaidaiUrl(d.url)).putString(KEY_DAIDAI_TOKEN, d.token.trim())
             .putBoolean(KEY_DAIDAI_AUTO_SWITCH, d.autoSwitch).putFloat(KEY_DAIDAI_GATE_DARK_LUX, d.gateDarkLux)
             .putInt(KEY_DAIDAI_GATE_DARK_SECONDS, d.gateDarkSeconds).putBoolean(KEY_DAIDAI_AUTO_LISTEN, d.autoListen)
-            .putInt(KEY_DAIDAI_IDLE_SECONDS, d.idleSeconds).apply()
+            .putInt(KEY_DAIDAI_IDLE_SECONDS, d.idleSeconds)
+            .putString(KEY_VOICE_ROUTE, s.voiceRoute.prefValue).apply()
     }
 
     companion object {
@@ -118,6 +136,7 @@ class Settings(context: Context) {
         private const val KEY_DAIDAI_GATE_DARK_SECONDS = "daidai_gate_dark_seconds"
         private const val KEY_DAIDAI_AUTO_LISTEN = "daidai_auto_listen"
         private const val KEY_DAIDAI_IDLE_SECONDS = "daidai_idle_seconds"
+        private const val KEY_VOICE_ROUTE = "voice_route"
         const val DEFAULT_DARK_LUX = 1f
 
         const val DEFAULT_GATE_DARK_LUX = 1f

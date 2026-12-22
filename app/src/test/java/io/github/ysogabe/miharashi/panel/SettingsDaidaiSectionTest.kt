@@ -280,7 +280,7 @@ class SettingsDaidaiSectionTest {
     // --- 接続テスト ---
 
     private fun bridgeScreen(): Screen {
-        val s = open()
+        val s = open { putString("voice_route", "bridge") }
         s.fillValid()
         s.set("bridgeUrl", server.url("/").toString())
         return s
