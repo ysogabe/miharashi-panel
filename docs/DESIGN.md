@@ -6,7 +6,7 @@ v0.2.0 のアプリ実装を説明します。導入と操作は [使い方](USA
 
 Miharashi 本体が、画面の切り替え、メニュー、自動巡回、モニター制御の状態を管理します。アプリは操作を送信し、本体から取得した状態を表示します。表示中の画面をアプリ独自の判断で切り替えたり、Home Assistant を直接操作したりはしません。
 
-取得した状態と通信エラーはメモリ上に保持します。端末に保存するのは URL、トークン、待機時計表示までの分数、自動調光・暗闇消灯の有効無効と暗闇の照度、およびだいだい連携の設定（`daidai_*`、[§9](#9-だいだい連携画面) を参照）です。画面や巡回の状態は保存しません。だいだいの通知・音声・認識結果・返答・開いているページも保存せず、メモリだけで扱います。再接続時に本体から取得します。
+取得した状態と通信エラーはメモリ上に保持します。端末に保存するのは URL、トークン、待機時計表示までの分数、自動調光・暗闇消灯の有効無効と暗闇の照度、およびだいだい連携の設定（`daidai_*`、`voice_route`、`muse_bt_name_backup`、[§9](#9-だいだい連携画面) を参照）です。Muse 直結のトークン類は Android Keystore で暗号化して `files/muse/` に保存します。画面や巡回の状態は保存しません。だいだいの通知・音声・認識結果・返答・開いているページも保存せず、メモリだけで扱います。再接続時に本体から取得します。
 
 サーバー側の正式な API 仕様は [miharashi の操作パネル設計 §5.2](https://github.com/ysogabe/miharashi/blob/main/docs/panel/DESIGN.md) で管理します。この文書では、アプリがその API をどう使うかを説明します。
 
@@ -28,7 +28,7 @@ Miharashi 本体が、画面の切り替え、メニュー、自動巡回、モ�
 | `BootReceiver` | 端末の起動時とアプリの更新時に `PanelActivity` を起動 |
 | だいだい連携画面の各クラス | 2 画面のページ構成、通知の検知、音声の入出力。[§9](#9-だいだい連携画面) にまとめる |
 
-Kotlin と Android 標準の View / Canvas を使います。HTTP は `HttpURLConnection`、JSON は Android の `org.json` で処理します。Kotlin 標準ライブラリ以外に、実行時の追加ライブラリはありません。テスト用の依存は別にあります。
+Kotlin と Android 標準の View / Canvas を使います。本体およびブリッジ経路の HTTP は `HttpURLConnection`、JSON は Android の `org.json` で処理します。Muse 直結経路のために、OkHttp `4.12.0`、Bouncy Castle(`bcprov-jdk18on`)`1.80.2`、kotlinx-coroutines `1.9.0` を版固定で追加しています（`gradle/verification-metadata.xml` の SHA-256 で検証、ネイティブ `.so` なし、一覧は `THIRD_PARTY_NOTICES.md`）。`network_security_config.xml` では LAN 向け平文を保ちつつ、Muse の 3 ホスト(`api.muse.ai` / `hatch-api.meta.ai` / `hatch.metaaivm.com`)の平文通信を禁止しシステム CA のみを信頼します。
 
 ## 3. 状態の同期
 
@@ -222,8 +222,26 @@ KioskSync(status / SSE) → DaidaiController → NoticeTracker → AutoSwitchPol
 | `daidai_gate_dark_seconds` | Int | 30 | 0〜600。暗闇がこの秒数続いたら自動切替を見送る |
 | `daidai_auto_listen` | Boolean | true | 自動切替で入ったときもマイクを開く |
 | `daidai_idle_seconds` | Int | 60 | 10〜600。B で無操作のとき A へ戻すまで |
+| `voice_route` | String | `muse` | `muse` / `bridge` / `off`。不正値・型違いは `off` に倒す |
+| `muse_bt_name_backup` | String | なし | `BtNameGuard` がペアリング受付前の Bluetooth 名を同期退避。復元確認後に削除 |
 
 範囲外の保存値は、その項目だけ既定値に戻します。`Settings.save` は不正な値を保存せず、メッセージにトークンを含めません。
+
+### Muse 直結（画面 B の第 2 音声経路）
+
+Panel 自身が Muse のガジェットとして動作し、ブリッジなしで Meta のクラウドにいるだいだいと直接通話する経路です（設計の詳細は [Muse 直結の設計](muse-direct/design.md)、要求は [PRD](muse-direct/prd.md)）。
+
+| 部品 | 役割 |
+|---|---|
+| `VoiceRoute` / `VoiceAvailability` | `muse` / `bridge` / `off` の選択と、経路別の開始可否・案内・挨拶取得可否の判定 |
+| `MuseStore` | `files/muse/` に Keystore AES-256-GCM(`panel-muse-v1`)で `pairing.bin` / `sdk_token.bin` を保存。`sdk_token.in` は取り込み後に必ず削除 |
+| `MuseTokenKeeper` | 経路が `muse` で前面にいる間(60 秒ごと)と通話前に 3 時間経過を検査してトークンを更新(`device_id = pairing.nodeId`) |
+| `BtNameGuard` | ペアリング受付前の Bluetooth 名を退避し、終了・強制終了後の次回起動で読み直し照合の上で復元 |
+| `BleGattPairingServer` / `MusePairing` | 3 分受付・`TX_POWER_MEDIUM`・固定 `"Use current connection"`・最初の RX 書き込み 1 台に固定・2 台目およびトークン送出後切断で打ち切り |
+| `GatedPcmSource` / `PcmStreamPlayer` | 関所が開くまで録音を始めない 24 kHz PCM 入力(2 秒上限・即時停止)と、5 秒上限・即時 flush の 24 kHz 再生 |
+| `MuseCall` / `MuseVoiceRuntime` | `selfPaced = true` の `VoiceRuntime`。単調時計で各上限(60s/35s/1.5s/10s/15s/30s/45s/5 分・30 秒ごとの在席再検査)・5 往復上限・タップ割り込み・録音解放後の `hangup` を管理 |
+
+**状況:** M0 実機スパイク、M1〜M6・クロスレビュー指摘修正・音声再生修正(`WavPlayer` / `PcmStreamPlayer`)の実装・自動テスト(1,247 件、`install.sh` テスト 377 件)と、M7 実機確認(AC22/AC23/AC24/AC27 再起動耐性/AC28 3 時間自動更新/AC31 音声つき連続通話/AC35 離脱後録音停止/`echo-muse` 削除)が完了済みです。残件は AC32 体感確認の明示記録、実機「解除」による鍵削除再実行、SDK トークン失効の反映時間です([Muse 直結の設計 §15](muse-direct/design.md#15-m7-panel-実機確認結果2026-12-22-192168036))。
 
 ### 安全面
 

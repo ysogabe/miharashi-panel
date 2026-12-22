@@ -1,0 +1,843 @@
+<!doctype html>
+<html lang="ja">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#07131c">
+  <meta name="description" content="Miharashi Panel の第 2 音声経路「Muse 直結」。Echo Show 5 自身が Muse ガジェットになり、ホスト側ブリッジを待たずにだいだいと話す実装（M0〜M7 実機確認済み）・画面案・データフロー・画面遷移。">
+  <title>Muse 直結 — Miharashi Panel 第 2 音声経路</title>
+  <link rel="stylesheet" href="styles.css">
+  <link rel="stylesheet" href="shots.css">
+  <link rel="stylesheet" href="panel.css">
+  <style>
+    .md-nav-cta{display:inline-flex;align-items:center;gap:6px;padding:6px 11px;border:1px solid #72e2c566;border-radius:5px;background:#112b2f;color:var(--mint);text-decoration:none;font-size:11px;font-weight:650;white-space:nowrap}
+    .md-nav-cta:hover{background:#173d40;border-color:var(--mint)}
+    .md-topbar-right{display:flex;align-items:center;gap:12px}
+    .md-stage{display:inline-flex;gap:7px;align-items:center;font-size:10px;color:#bac5c9;white-space:nowrap}
+    .md-stage i{display:inline-block;width:6px;height:6px;border-radius:50%;background:var(--mint)}
+    .md-badge{display:inline-flex;align-items:center;gap:5px;font:10px var(--mono);padding:3px 8px;border-radius:999px;border:1px solid #2f4b57;color:#c3d6df;background:#0e202b;white-space:nowrap}
+    .md-badge.mint{border-color:#72e2c566;color:var(--mint);background:#102c2e}
+    .md-badge.amber{border-color:#ffce8766;color:var(--amber);background:#2b2316}
+    .md-badge.blue{border-color:#77b6ff66;color:var(--blue);background:#102438}
+    .md-deeplinks{display:flex;flex-wrap:wrap;gap:10px 24px;margin-top:20px}
+    .md-deeplink{display:inline-flex;align-items:center;gap:8px;font-size:12px;font-weight:600;color:var(--mint);text-decoration:none;border-bottom:1px solid #72e2c544;padding-bottom:3px}
+    .md-deeplink:hover{border-color:var(--mint)}
+    /* Interactive device tabs & Echo Show 5 2:1 frame */
+    .md-tabs{display:flex;flex-wrap:wrap;gap:8px;margin-bottom:16px}
+    .md-tabs button{border:1px solid var(--line);background:#0c1b25;color:#a9bdc7;border-radius:6px;padding:9px 15px;font-size:12px;font-weight:600}
+    .md-tabs button[aria-selected=true]{border-color:#72e2c588;background:#123134;color:var(--mint)}
+    .md-mock-shell{border:1px solid #354c58;border-radius:14px;background:linear-gradient(155deg,#1b2c36,#0a1720);padding:16px}
+    .md-controls{display:flex;flex-wrap:wrap;gap:7px;margin-bottom:14px;align-items:center}
+    .md-controls button{border:1px solid #2d4552;background:#0c1b26;color:#b8cbd5;border-radius:5px;padding:7px 11px;font-size:11px;line-height:1.2}
+    .md-controls button[aria-pressed=true]{border-color:#4fc3f788;background:#112f42;color:#e6ecf2;font-weight:650}
+    .md-controls button:hover{border-color:#6990a3}
+    .md-turn-box{margin-left:auto;display:inline-flex;align-items:center;gap:7px;font:11px var(--mono);color:#b8cbd5;background:#0c1b26;border:1px solid #2d4552;border-radius:5px;padding:4px 9px}
+    .md-turn-box button{padding:2px 7px;font-size:10px}
+    /* Overview Echo Show 5 960x480 mock (exact PanelView/DaidaiView palette) */
+    .echo-frame{position:relative;width:100%;max-width:960px;aspect-ratio:2/1;margin:0 auto;border:6px solid #1f2933;border-radius:12px;background:#080b10;overflow:hidden;font-family:Inter,ui-sans-serif,system-ui,-apple-system,"Noto Sans JP",sans-serif;color:#e6ecf2;user-select:none}
+    .echo-frame.is-tappable{cursor:pointer}
+    .echo-header{position:absolute;left:0;right:0;top:0;height:11.67%;background:#141a22;display:flex;align-items:center;justify-content:space-between;padding:0 2.08%}
+    .echo-title{font-weight:700;color:#4fc3f7;font-size:clamp(12px,2.2vw,22px);letter-spacing:.02em}
+    .echo-mic{display:inline-flex;align-items:center;gap:.45em;padding:.24em .65em;border-radius:999px;background:#6e1414;color:#e6ecf2;font-weight:700;font-size:clamp(9px,1.7vw,17px)}
+    .echo-mic i{display:inline-block;width:.62em;height:.62em;border-radius:50%;background:#ff4040;box-shadow:0 0 8px #ff4040aa}
+    .echo-avatar{position:absolute;left:2.5%;top:23.33%;width:28.33%;height:56.67%;border-radius:14%;overflow:hidden;background:#141a22;display:grid;place-items:center;border:1px solid #22303c}
+    .echo-avatar img{width:100%;height:100%;object-fit:cover;display:block}
+    .echo-card{position:absolute;left:34.17%;right:2.5%;top:15%;height:25%;background:#141a22;border-radius:10px;padding:1.4% 2%;display:flex;flex-direction:column;justify-content:center;gap:4%;overflow:hidden;border:1px solid #243240}
+    .echo-card-head{display:flex;justify-content:space-between;align-items:baseline;gap:8px}
+    .echo-card-head strong{font-size:clamp(10px,1.9vw,19px);color:#e6ecf2;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+    .echo-card-head span{font-size:clamp(8px,1.35vw,14px);color:#8492a2;white-space:nowrap}
+    .echo-card-body{font-size:clamp(9px,1.5vw,15px);color:#8492a2;line-height:1.35;overflow:hidden;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical}
+    .echo-status{position:absolute;left:34.17%;right:2.5%;top:17.5%;height:8.33%;display:flex;align-items:center;gap:1.8%}
+    .echo-status.with-card{top:42.5%}
+    .echo-chip{display:inline-flex;align-items:center;justify-content:center;height:100%;padding:0 2.4%;border-radius:999px;background:#141a22;border:2px solid #8492a2;color:#8492a2;font-weight:700;font-size:clamp(8px,1.55vw,16px);white-space:nowrap;flex-shrink:0}
+    .echo-chip.listening{border-color:#4fc3f7;color:#4fc3f7}
+    .echo-chip.working{border-color:#ffc440;color:#ffc440}
+    .echo-chip.replying{border-color:#66dc78;color:#66dc78}
+    .echo-chip.error{border-color:#ff5c5c;color:#ff5c5c}
+    .echo-transcript{font-size:clamp(8px,1.6vw,15px);color:#e6ecf2;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0}
+    .echo-reply{position:absolute;left:34.17%;right:2.5%;top:29.17%;bottom:15.5%;display:flex;flex-direction:column;justify-content:flex-start;gap:6px;overflow:visible}
+    .echo-reply.with-card{top:54.17%}
+    .echo-reply-text{font-size:clamp(10px,2.1vw,22px);line-height:1.35;color:#e6ecf2;margin:0}
+    .echo-reply-hint{font-size:clamp(11px,2.3vw,23px);font-weight:700;color:#8492a2;margin:2% 0 0}
+    .echo-tap-pill{display:inline-flex;align-self:flex-start;align-items:center;gap:5px;margin-top:2px;font-size:clamp(8px,1.25vw,12px);padding:2px 8px;border-radius:4px;background:#1a2d24;border:1px solid #66dc7855;color:#8ee89c}
+    .echo-error-bubble{position:relative;margin-left:12px;background:#5a1c1c;border:2px solid #ff5c5c;border-radius:10px;padding:2% 2.6%;font-size:clamp(9px,1.8vw,18px);line-height:1.38;color:#e6ecf2;max-width:calc(100% - 14px)}
+    .echo-error-bubble:before{content:"";position:absolute;left:-10px;top:14px;border-top:7px solid transparent;border-bottom:7px solid transparent;border-right:10px solid #ff5c5c}
+    .echo-guide{position:absolute;left:34.17%;right:2.5%;top:15%;bottom:8.33%;display:flex;flex-direction:column;justify-content:flex-start;padding-top:2%;gap:5%}
+    .echo-guide h4{margin:0;font-size:clamp(12px,2.45vw,25px);color:#e6ecf2;line-height:1.25}
+    .echo-guide p{margin:0;font-size:clamp(9px,1.6vw,16px);color:#8492a2;line-height:1.5;white-space:pre-line}
+    .echo-brain{position:absolute;left:34.17%;right:2.5%;top:85%;height:6.67%;display:flex;align-items:center;color:#ffc440;font-size:clamp(8px,1.5vw,15px);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+    .echo-dots{position:absolute;left:0;right:0;bottom:1.4%;display:flex;justify-content:center;gap:10px}
+    .echo-dots i{width:7px;height:7px;border-radius:50%;background:#46505c;display:block}
+    .echo-dots i.on{background:#4fc3f7}
+    .echo-tap-toast{position:absolute;right:2.5%;top:14%;background:#112f42f0;border:1px solid #4fc3f788;color:#e6ecf2;font-size:clamp(8px,1.3vw,12px);padding:4px 10px;border-radius:5px;opacity:0;pointer-events:none;transition:opacity .2s;max-width:62%;text-align:right}
+    .echo-tap-toast.show{opacity:1}
+    /* Settings mockup inside Echo Show 5 frame */
+    .settings-mock{display:grid;grid-template-columns:1fr 1.15fr;gap:16px;background:#080b10;border:6px solid #1f2933;border-radius:12px;padding:18px;max-width:960px;margin:0 auto;color:#e6ecf2}
+    .sm-group{background:#101822;border:1px solid #243444;border-radius:8px;padding:14px}
+    .sm-group h4{margin:0 0 10px;font-size:13px;color:#b8cbd5;letter-spacing:.04em}
+    .sm-radio{display:flex;flex-direction:column;gap:8px}
+    .sm-radio label{display:flex;align-items:flex-start;gap:9px;font-size:12px;padding:8px 10px;border:1px solid #243444;border-radius:6px;background:#0c131b;cursor:pointer}
+    .sm-radio label.is-on{border-color:#72e2c577;background:#0f282a}
+    .sm-radio small{display:block;color:#8fa5b3;font-size:10px;line-height:1.45;margin-top:2px}
+    .sm-bt{display:inline-flex;align-items:center;gap:6px;font-size:11px;color:#b8cbd5;margin-left:auto}
+    .sm-btn-row{display:flex;flex-wrap:wrap;gap:8px;margin-top:12px}
+    .sm-btn{border:1px solid #35515f;background:#152533;color:#e6ecf2;border-radius:5px;padding:7px 12px;font-size:11px;font-weight:600}
+    .sm-btn.primary{border-color:#72e2c588;background:#133839;color:var(--mint)}
+    .sm-btn.danger{border-color:#ff5c5c77;background:#3a1919;color:#ffb4b4}
+    .sm-btn:disabled{opacity:.38;cursor:not-allowed}
+    .sm-status-line{font:12px var(--mono);color:var(--mint);margin:0 0 8px}
+    .sm-status-line.warn{color:var(--amber)}
+    .sm-status-line.err{color:#ff8f8f}
+    .sm-note{font-size:11px;color:#9bb2bf;line-height:1.65;margin:8px 0 0}
+    .sm-note.box{padding:8px 10px;border-radius:6px;background:#16222e;border:1px solid #293e4e}
+    .sm-feedback{margin-top:10px;font-size:11px;color:var(--amber);line-height:1.55;min-height:1.4em}
+    .md-mock-meta{display:flex;justify-content:space-between;flex-wrap:wrap;gap:8px 16px;margin-top:12px;font-size:11px;color:#9bb2bf;line-height:1.6}
+    .md-mock-meta strong{color:var(--ink)}
+    .md-mock-foot{margin-top:8px;font-size:10.5px;color:#8fa6b5;line-height:1.65}
+    /* SVG wrappers */
+    .md-svg-wrap{overflow-x:auto;border:1px solid var(--line);border-radius:10px;background:#091620;padding:16px}
+    .md-svg-wrap svg{display:block;width:100%;height:auto}
+    .md-data-cards{display:grid;grid-template-columns:repeat(3,1fr);gap:14px;margin-top:18px}
+    .md-card{border:1px solid var(--line);border-radius:8px;background:#0d1d28;padding:18px}
+    .md-card.active{border-color:#72e2c577;background:linear-gradient(155deg,#102b2f,#0b1922)}
+    .md-card h3{font-size:14px;margin:8px 0 8px}
+    .md-card p,.md-card li{font-size:11.5px;color:#a5bbc7;line-height:1.75}
+    .md-card ul{margin:8px 0 0;padding-left:16px}
+    .md-card code{font:10.5px var(--mono);color:var(--mint)}
+    /* Transition detail card */
+    .md-state-info{margin-top:14px;border:1px solid var(--line);border-radius:8px;background:#0d1d28;padding:14px 18px;display:grid;grid-template-columns:160px 1fr;gap:14px;align-items:start}
+    .md-state-info strong{font:700 13px var(--mono);color:var(--mint);display:block;margin-bottom:4px}
+    .md-state-info p{margin:0;font-size:12px;color:#b2c6d2;line-height:1.75}
+    .sm-node{cursor:pointer;transition:opacity .15s;outline:none}
+    .sm-node:focus-visible rect{stroke:#ffffff!important;stroke-width:2.6!important}
+    .sm-node rect{transition:stroke .15s,stroke-width .15s}
+    /* Metrics & Roadmap */
+    .md-metrics{display:grid;grid-template-columns:repeat(4,1fr);gap:12px;margin-bottom:22px}
+    .md-metric{border:1px solid var(--line);border-radius:8px;background:#0d1d28;padding:16px}
+    .md-metric .micro-label{font-size:9px;color:#8aa6b5}
+    .md-metric strong{display:block;font:600 26px var(--mono);color:var(--mint);margin:6px 0 4px}
+    .md-metric span{font-size:11px;color:#9bb2bf;line-height:1.5;display:block}
+    .md-table-wrap{overflow-x:auto;border:1px solid var(--line);border-radius:8px;background:#0a1822;margin-top:16px}
+    .md-table{width:100%;border-collapse:collapse;font-size:11.5px;min-width:600px}
+    .md-table th,.md-table td{padding:10px 13px;border-bottom:1px solid #1e3240;text-align:left;vertical-align:top}
+    .md-table th{background:#0f2230;color:#b6cbd6;font-weight:650;font-size:10.5px;letter-spacing:.04em}
+    .md-table tr:last-child td{border-bottom:0}
+    .md-table code{font:10.5px var(--mono);color:#9adcc8}
+    .md-accept-note{margin-top:18px;border:1px solid #ffce8744;background:#1d1b14;border-radius:8px;padding:14px 16px;font-size:11.5px;line-height:1.8;color:#d6ccb5}
+    .md-accept-note strong{color:var(--amber)}
+    .md-note-line{margin-top:12px;font-size:11px;color:#8fa6b5;line-height:1.65}
+    @media(max-width:960px){
+      .md-data-cards{grid-template-columns:1fr}
+      .md-metrics{grid-template-columns:repeat(2,1fr)}
+      .settings-mock{grid-template-columns:1fr}
+      .md-state-info{grid-template-columns:1fr}
+      .md-stage{display:none}
+    }
+    @media(max-width:600px){
+      .topbar{flex-wrap:wrap;padding:12px 0;gap:10px}
+      .topbar nav{order:3;width:100%;justify-content:flex-start;flex-wrap:wrap;gap:12px;font-size:11px}
+      .md-metrics{grid-template-columns:1fr}
+      .echo-frame{border-width:4px;border-radius:9px}
+      .md-mock-shell{padding:10px}
+      .md-turn-box{margin-left:0}
+    }
+  </style>
+</head>
+<body>
+  <a class="skip-link" href="#screens">画面案へ移動</a>
+  <header class="shell topbar">
+    <a class="brand" href="index.html" aria-label="Miharashi Panel LP へ"><span class="brand-symbol" aria-hidden="true">▥</span>Miharashi<span class="brand-sub">MUSE DIRECT</span></a>
+    <nav aria-label="ページ内ナビゲーション">
+      <a href="#screens">画面案</a>
+      <a href="#dataflow">データフロー</a>
+      <a href="#transitions">画面遷移</a>
+      <a href="#roadmap">実装計画</a>
+    </nav>
+    <div class="md-topbar-right">
+      <span class="md-stage"><i aria-hidden="true"></i>M0〜M7 実装・実機確認済み</span>
+      <a class="md-nav-cta" href="muse-direct-design.html">HTML 設計書 <span aria-hidden="true">↗</span></a>
+    </div>
+  </header>
+
+  <main id="top">
+    <section class="shell hero" aria-labelledby="hero-title">
+      <div class="hero-copy">
+        <p class="eyebrow">Voice Route 02 / Muse Direct</p>
+        <h1 id="hero-title">ブリッジを待たずに、<br><span>だいだいと直接話す。</span></h1>
+        <p class="hero-lead">Android 化した Echo Show 5（第 1 世代 <code>checkers</code>）自身が Muse のガジェットになり、Meta のクラウドと wss + Noise XX で直接会話する経路です。画面構成・自動切替の歯止め・マイクの安全規則はそのまま、既存のブリッジ経路と切り替えて使えます。</p>
+        <div class="hero-actions">
+          <a class="button primary" href="#screens">画面案を操作する <span aria-hidden="true">↘</span></a>
+          <a class="text-link" href="muse-direct-design.html">HTML 設計書を開く <span aria-hidden="true">→</span></a>
+        </div>
+        <p class="hero-status">M0〜M7 実装・Echo Show 5 実機確認済み（単体テスト 1,247 件・<code>install.sh</code> 377 件通過、BLE ペアリング・連続音声通話・3 時間自動更新・再起動耐性・<code>echo-muse</code> 削除まで完了）。残件はタップ割り込み体感記録・実機解除・SDK トークン失効反映時間です。</p>
+      </div>
+      <aside class="hero-note" aria-label="確定した設計方針">
+        <div class="note-heading"><span class="micro-label">DECISIONS · 2026-12-19 / 12-22</span><span class="tiny-square" aria-hidden="true"></span></div>
+        <div class="note-item"><span class="note-index">01</span><div><strong>両方の音声経路を残す</strong><p>既定は <code>muse</code>。設定で <code>bridge</code> / <code>off</code> に切り替え可能。</p></div></div>
+        <div class="note-item"><span class="note-index">02</span><div><strong>ウェイクワードなし</strong><p>常駐サービス・制御リンクを置かず、スワイプと通知だけで開始。</p></div></div>
+        <div class="note-item"><span class="note-index">03</span><div><strong>半二重＋タップ割り込み</strong><p>返答再生中はマイク送信を抑止。画面タップで再生を止めて聞き直し。</p></div></div>
+        <div class="note-item"><span class="note-index">04</span><div><strong>Keystore 暗号化で保存</strong><p>トークン類は AES-256-GCM（<code>panel-muse-v1</code>）で保護。</p></div></div>
+        <p class="note-disclaimer">MR-14（残存 MITM リスク）は 2026-12-19 に受容済み。2026-12-22 に「確認待ち」を廃止し、ペアリング完了で直接「接続済み」へ遷移する 5 状態に変更。</p>
+      </aside>
+    </section>
+
+    <section class="shell section-block" id="screens" aria-labelledby="screens-title">
+      <div class="section-heading">
+        <div><p class="eyebrow">01 / Screen Mockups</p><h2 id="screens-title">960×480 の実寸比率で、<br class="mobile-only">主な状態を試せます。</h2></div>
+        <p class="section-aside">DaidaiLayout.kt / DaidaiView.kt の<br>配色と構成をもとにした概略モックです。<br>座標オーバーレイ付き詳細版は HTML 設計書にあります。</p>
+      </div>
+
+      <div class="md-tabs" role="tablist" aria-label="画面案の切り替え">
+        <button type="button" role="tab" id="tab-b" aria-selected="true" aria-controls="panel-b">画面 B（Muse 直結・通話フロー）</button>
+        <button type="button" role="tab" id="tab-settings" aria-selected="false" aria-controls="panel-settings">設定画面（経路選択＆5 状態）</button>
+      </div>
+
+      <div class="md-mock-shell" id="panel-b" role="tabpanel" aria-labelledby="tab-b">
+        <div class="md-controls" aria-label="画面 B の状態選択">
+          <button type="button" data-state="idle" aria-pressed="false">待機中</button>
+          <button type="button" data-state="connecting" aria-pressed="false">接続中</button>
+          <button type="button" data-state="waking" aria-pressed="false">起床待ち</button>
+          <button type="button" data-state="listening" aria-pressed="false">聞き取り中</button>
+          <button type="button" data-state="waiting" aria-pressed="false">応答待ち</button>
+          <button type="button" data-state="replying" aria-pressed="true">返答中（タップで割込）</button>
+          <button type="button" data-state="notice" aria-pressed="false">通知カード自動切替</button>
+          <button type="button" data-state="error" aria-pressed="false">エラー</button>
+          <button type="button" data-state="guide" aria-pressed="false">未登録案内</button>
+          <button type="button" data-state="invalid" aria-pressed="false">無効案内</button>
+          <span class="md-turn-box">往復 <strong id="echo-turns">0/5</strong> <button type="button" id="echo-reset-turns">0 に戻す</button></span>
+        </div>
+
+        <div class="echo-frame is-tappable" id="echo-screen" role="button" tabindex="0" aria-label="Echo Show 5 画面 B 概略モック。返答中はタップで割り込み停止、エラー中は再試行を試せます">
+          <div class="echo-header">
+            <span class="echo-title">だいだい</span>
+            <span class="echo-mic" id="echo-mic"><i aria-hidden="true"></i>マイク使用中</span>
+          </div>
+          <div class="echo-avatar"><img id="echo-avatar-img" src="images/daidai-talking.png" alt="だいだいのアバター"></div>
+          <div class="echo-card" id="echo-card" hidden>
+            <div class="echo-card-head"><strong>ビルド完了のお知らせ</strong><span>他 2 件</span></div>
+            <div class="echo-card-body">CI の単体テストがすべて通りました。詳細を確認しますか？</div>
+          </div>
+          <div class="echo-status" id="echo-status">
+            <span class="echo-chip replying" id="echo-chip">返答中</span>
+            <span class="echo-transcript" id="echo-transcript">「今日の天気を教えて」（表示例）</span>
+          </div>
+          <div class="echo-reply" id="echo-reply">
+            <p class="echo-reply-text" id="echo-reply-text">今日は晴れ、最高気温は 14 度です。風はおだやかで過ごしやすい一日になりそうです。</p>
+            <span class="echo-tap-pill" id="echo-tap-pill">画面タップで返答を止めて聞き取りに戻る</span>
+          </div>
+          <div class="echo-guide" id="echo-guide" hidden>
+            <h4 id="echo-guide-title">設定で Muse とつないでください</h4>
+            <p id="echo-guide-body">1. パソコンから install.sh --muse-sdk-token-file で SDK トークンを登録する
+2. 右へスワイプして操作盤に戻り、「設定」を開く
+3. 「ペアリング開始」を押し、スマホの Muse アプリで追加する</p>
+          </div>
+          <div class="echo-brain" id="echo-brain">だいだい(Meta のクラウド)に送ります</div>
+          <div class="echo-dots" aria-hidden="true"><i></i><i class="on"></i></div>
+          <div class="echo-tap-toast" id="echo-tap-toast">割り込み → 再生停止</div>
+        </div>
+
+        <div class="md-mock-meta">
+          <span id="echo-meta-desc"><strong>状態: REPLYING（半二重）</strong> — 返答音声を再生中はマイク送信を抑止。画面をタップすると再生破棄＋（応答が開いていれば）<code>response.cancel</code> で聞き取りに戻ります（5 往復目は通話を終了）。</span>
+          <span>表示: 960×480（2:1 概略・Panel 実色）</span>
+        </div>
+        <p class="md-mock-foot">※ 応答待ち・返答中もヘッダーの「● マイク使用中」を出す表現は設計上の「案」（半二重は送信を抑止し、通話中は録音継続と読む解釈）。起床チップ「だいだいを起こしています」の横幅拡張も「案」です。利用者の認識結果（「今日の天気を教えて」など）は、R43 で相手からイベントが届いた場合の表示例です。</p>
+      </div>
+
+      <div class="md-mock-shell" id="panel-settings" role="tabpanel" aria-labelledby="tab-settings" hidden>
+        <div class="md-controls" aria-label="設定画面の Muse 直結状態選択">
+          <button type="button" data-pair="unregistered" aria-pressed="false">未登録</button>
+          <button type="button" data-pair="token" aria-pressed="false">トークン登録済み</button>
+          <button type="button" data-pair="advertising" aria-pressed="true">受付中</button>
+          <button type="button" data-pair="connected" aria-pressed="false">接続済み</button>
+          <button type="button" data-pair="invalid" aria-pressed="false">無効（接続後 24h 内）</button>
+          <label class="sm-bt"><input type="checkbox" id="sm-bt-toggle" checked> Bluetooth オン</label>
+        </div>
+
+        <div class="settings-mock">
+          <div class="sm-group">
+            <h4>音声経路（voice_route）</h4>
+            <div class="sm-radio" id="sm-routes">
+              <label class="is-on"><input type="radio" name="route" value="muse" checked><span><strong>Muse 直結（既定）</strong><small>音声が Meta のクラウドへ出ます。ブリッジへの通信は 0 回。</small></span></label>
+              <label><input type="radio" name="route" value="bridge"><span><strong>ホスト側ブリッジ</strong><small>LAN 内のブリッジへ接続します。Muse への通信・更新は 0 回。</small></span></label>
+              <label><input type="radio" name="route" value="off"><span><strong>無効</strong><small>どちらにも通信しません。経路によらない確実な停止方法です。</small></span></label>
+            </div>
+            <div class="sm-btn-row">
+              <button type="button" class="sm-btn" id="sm-bridge-test" disabled>ブリッジの接続テスト</button>
+            </div>
+            <p class="sm-note" id="sm-route-hint">経路が <code>muse</code> のときだけ「ペアリング開始」とトークン自動更新が有効です。ブリッジの接続テストは <code>bridge</code> 時のみ有効です。</p>
+            <p class="sm-feedback" id="sm-bridge-feedback" aria-live="polite"></p>
+          </div>
+          <div class="sm-group">
+            <h4>Muse 直結（R21〜R26 / R39）</h4>
+            <p class="sm-status-line warn" id="sm-pair-title">状態: 受付中（残り 02:45）</p>
+            <p class="sm-note box" id="sm-pair-body"></p>
+            <div class="sm-btn-row" id="sm-pair-actions"></div>
+            <p class="sm-feedback" id="sm-pair-feedback" aria-live="polite"></p>
+            <p class="sm-note">※ 保存は Keystore（<code>panel-muse-v1</code>）で暗号化。ただしデバッグビルド＋ネットワーク ADB 環境では端末外持ち出し以外を守れません。</p>
+          </div>
+        </div>
+      </div>
+
+      <div class="md-deeplinks">
+        <a class="md-deeplink" href="muse-direct-design.html#screens">座標オーバーレイ・全固定文言（MuseText）・詳細 UI 仕様を HTML 設計書で見る <span aria-hidden="true">→</span></a>
+      </div>
+    </section>
+
+    <section class="shell section-block" id="dataflow" aria-labelledby="dataflow-title">
+      <div class="section-heading">
+        <div><p class="eyebrow">02 / Data Flow</p><h2 id="dataflow-title">経路は 1 か所で分岐し、<br class="mobile-only">通信先は 3 ホストだけ。</h2></div>
+        <p class="section-aside">通話の準備（VM 一覧・更新・起床）は HTTPS、<br>音声と字幕は wss + Noise XX。<br>BLE は初回ペアリングの 3 分間だけです。</p>
+      </div>
+
+      <div class="md-svg-wrap">
+        <svg viewBox="0 0 920 356" width="920" height="356" role="img" aria-label="Muse 直結のデータフロー図。Echo Show 5 から Meta クラウドの 3 ホストへ HTTPS と wss + Noise XX で接続し、初回のみスマホの Muse アプリと BLE でペアリングします" style="min-width:700px;font-family:system-ui,-apple-system,'Noto Sans JP',sans-serif">
+          <defs>
+            <marker id="arr-mint" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M0 1L10 5L0 9z" fill="#72e2c5"/></marker>
+            <marker id="arr-blue" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M0 1L10 5L0 9z" fill="#77b6ff"/></marker>
+            <marker id="arr-amber" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M0 1L10 5L0 9z" fill="#ffce87"/></marker>
+            <marker id="arr-muted" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M0 1L10 5L0 9z" fill="#6f8795"/></marker>
+          </defs>
+          <rect x="20" y="20" width="440" height="316" rx="12" fill="#0d1e29" stroke="#2f4d5e" stroke-width="1.5"/>
+          <text x="38" y="45" fill="#72e2c5" font-size="11" font-family="ui-monospace,Menlo,monospace" letter-spacing="1.2">ECHO SHOW 5 · MIHARASHI PANEL</text>
+
+          <rect x="40" y="64" width="180" height="58" rx="8" fill="#132936" stroke="#3c5e70"/>
+          <text x="130" y="88" text-anchor="middle" fill="#e7f0f4" font-size="13" font-weight="700">画面 B / DaidaiVoice</text>
+          <text x="130" y="108" text-anchor="middle" fill="#a0b3be" font-size="10.5">VoiceAvailability で可否判定</text>
+
+          <rect x="250" y="64" width="190" height="58" rx="8" fill="#112f33" stroke="#72e2c5" stroke-width="1.4"/>
+          <text x="345" y="88" text-anchor="middle" fill="#e7f0f4" font-size="13" font-weight="700">MuseVoiceRuntime</text>
+          <text x="345" y="108" text-anchor="middle" fill="#8be8d0" font-size="10.5">MuseCall（selfPaced = true）</text>
+
+          <rect x="40" y="152" width="180" height="62" rx="8" fill="#132936" stroke="#3c5e70"/>
+          <text x="130" y="177" text-anchor="middle" fill="#e7f0f4" font-size="12.5" font-weight="700">GatedPcmSource</text>
+          <text x="130" y="196" text-anchor="middle" fill="#a0b3be" font-size="10.5">24 kHz / 40 ms（関所描画後）</text>
+
+          <rect x="250" y="152" width="190" height="62" rx="8" fill="#132936" stroke="#3c5e70"/>
+          <text x="345" y="177" text-anchor="middle" fill="#e7f0f4" font-size="12.5" font-weight="700">PcmStreamPlayer</text>
+          <text x="345" y="196" text-anchor="middle" fill="#a0b3be" font-size="10.5">返答再生・タップ即停止</text>
+
+          <rect x="40" y="242" width="180" height="58" rx="8" fill="#172430" stroke="#ffce8766"/>
+          <text x="130" y="266" text-anchor="middle" fill="#e7f0f4" font-size="12.5" font-weight="700">設定 / MusePairing</text>
+          <text x="130" y="285" text-anchor="middle" fill="#ffce87" font-size="10.5">BLE 受付 3 分・BtNameGuard</text>
+
+          <rect x="250" y="242" width="190" height="58" rx="8" fill="#172430" stroke="#77b6ff88"/>
+          <text x="345" y="266" text-anchor="middle" fill="#e7f0f4" font-size="12.5" font-weight="700">MuseStore / TokenKeeper</text>
+          <text x="345" y="285" text-anchor="middle" fill="#77b6ff" font-size="10.5">Keystore AES-256-GCM・3h 更新</text>
+
+          <line x1="220" y1="93" x2="246" y2="93" stroke="#72e2c5" stroke-width="1.6" marker-end="url(#arr-mint)"/>
+          <line x1="220" y1="168" x2="275" y2="124" stroke="#72e2c5" stroke-width="1.4" marker-end="url(#arr-mint)"/>
+          <line x1="345" y1="122" x2="345" y2="148" stroke="#72e2c5" stroke-width="1.4" marker-end="url(#arr-mint)"/>
+          <line x1="220" y1="271" x2="246" y2="271" stroke="#77b6ff" stroke-width="1.4" marker-end="url(#arr-blue)"/>
+          <line x1="345" y1="242" x2="345" y2="220" stroke="#77b6ff" stroke-width="1.2" stroke-dasharray="4 3"/>
+
+          <rect x="590" y="20" width="310" height="122" rx="12" fill="#0f252b" stroke="#72e2c5" stroke-width="1.5"/>
+          <text x="610" y="45" fill="#72e2c5" font-size="11" font-family="ui-monospace,Menlo,monospace" letter-spacing="1.1">META CLOUD（TLS 許可リスト）</text>
+          <text x="610" y="72" fill="#e7f0f4" font-size="13" font-weight="700">hatch.metaaivm.com:443</text>
+          <text x="610" y="92" fill="#a0b3be" font-size="10.5">wss + Noise XX（24 kHz PCM・字幕・制御）</text>
+          <text x="610" y="114" fill="#e7f0f4" font-size="12" font-weight="700">api.muse.ai / hatch-api.meta.ai</text>
+          <text x="610" y="131" fill="#a0b3be" font-size="10.5">HTTPS（VM 一覧・起床・トークン更新）</text>
+
+          <rect x="590" y="166" width="310" height="72" rx="12" fill="#182026" stroke="#ffce8788" stroke-width="1.3"/>
+          <text x="610" y="191" fill="#ffce87" font-size="11" font-family="ui-monospace,Menlo,monospace" letter-spacing="1.1">SMARTPHONE · 初回のみ</text>
+          <text x="610" y="213" fill="#e7f0f4" font-size="13" font-weight="700">Muse アプリ（Pairing v5）</text>
+          <text x="610" y="229" fill="#a0b3be" font-size="10.5">BLE GATT（1 台固定・SSID 非送信）</text>
+
+          <rect x="590" y="256" width="310" height="64" rx="12" fill="#101b24" stroke="#475d6b" stroke-dasharray="5 4"/>
+          <text x="610" y="279" fill="#8fa7b6" font-size="11" font-family="ui-monospace,Menlo,monospace" letter-spacing="1.1">LAN · BRIDGE 経路選択時のみ</text>
+          <text x="610" y="301" fill="#b8cbd5" font-size="12.5" font-weight="650">ホスト側ブリッジ（未実装・温存）</text>
+
+          <line x1="440" y1="84" x2="585" y2="84" stroke="#72e2c5" stroke-width="2" marker-end="url(#arr-mint)" marker-start="url(#arr-mint)"/>
+          <text x="513" y="75" text-anchor="middle" fill="#8be8d0" font-size="10" font-weight="600">wss + Noise XX</text>
+
+          <path d="M 440 264 L 520 264 L 520 118 L 585 118" fill="none" stroke="#77b6ff" stroke-width="1.6" marker-end="url(#arr-blue)"/>
+          <text x="520" y="109" text-anchor="middle" fill="#77b6ff" font-size="10">HTTPS 準備・更新</text>
+
+          <path d="M 130 300 L 130 322 L 538 322 L 538 204 L 585 204" fill="none" stroke="#ffce87" stroke-width="1.6" stroke-dasharray="5 3" marker-end="url(#arr-amber)" marker-start="url(#arr-amber)"/>
+          <text x="530" y="195" text-anchor="end" fill="#ffce87" font-size="10">BLE</text>
+
+          <path d="M 130 122 L 130 137 L 562 137 L 562 296 L 585 296" fill="none" stroke="#6f8795" stroke-width="1.2" stroke-dasharray="4 4" marker-end="url(#arr-muted)"/>
+          <text x="562" y="340" text-anchor="middle" fill="#849aa8" font-size="9.5">muse 時 0 回</text>
+        </svg>
+      </div>
+
+      <div class="md-data-cards">
+        <article class="md-card active">
+          <span class="md-badge mint">既定 / muse</span>
+          <h3>Muse 直結</h3>
+          <p><code>MuseVoiceRuntime</code> を選択。ブリッジへの通信（挨拶取得含む）は <strong>0 回</strong>。</p>
+          <ul>
+            <li>マイクは「外へ出る」表記の <code>onDraw</code> 完了後に開始</li>
+            <li>準備は HTTPS、音声は 24 kHz / 40 ms PCM（半二重）</li>
+            <li>トークンは 3 時間超過で前面更新</li>
+          </ul>
+        </article>
+        <article class="md-card">
+          <span class="md-badge blue">温存 / bridge</span>
+          <h3>ホスト側ブリッジ</h3>
+          <p>既存の <code>BridgeClient</code> / <code>VoiceSession</code> を変更なしで維持。Muse への通信は <strong>0 回</strong>。</p>
+          <ul>
+            <li>LAN 内で VAD / ASR / TTS を処理</li>
+            <li><code>install.sh --voice-route bridge</code> で切替</li>
+            <li>ホスト側実装は別 Issue で未実装</li>
+          </ul>
+        </article>
+        <article class="md-card">
+          <span class="md-badge">停止 / off</span>
+          <h3>音声無効</h3>
+          <p>ブリッジにも Muse にも <strong>1 回も通信しません</strong>。不明な設定値も安全のため <code>off</code> 扱い。</p>
+          <ul>
+            <li>画面 B に「音声は無効です」を表示</li>
+            <li>ペアリング受付やトークン更新も停止</li>
+            <li>経路によらない確実な停止手順</li>
+          </ul>
+        </article>
+      </div>
+
+      <div class="md-deeplinks">
+        <a class="md-deeplink" href="muse-direct-design.html#dataflow">通話シーケンス図・BLE 更新ジャーナル・TLS 制約を HTML 設計書で見る <span aria-hidden="true">→</span></a>
+      </div>
+    </section>
+
+    <section class="shell section-block" id="transitions" aria-labelledby="transitions-title">
+      <div class="section-heading">
+        <div><p class="eyebrow">03 / Screen Transitions</p><h2 id="transitions-title">1 本の通話の中で、<br class="mobile-only">最大 5 往復・5 分まで。</h2></div>
+        <p class="section-aside">ノードをクリック（またはフォーカスして Enter）すると、<br>遷移条件と単調時計のタイムアウトを確認できます。</p>
+      </div>
+
+      <div class="md-svg-wrap">
+        <svg viewBox="0 0 920 304" width="920" height="304" role="img" aria-label="MuseCall の 7 状態遷移図。IDLE から PREPARING、LISTENING、WAITING、REPLYING を往復し、上限・無音で DONE、失敗で ERROR へ進みます" style="min-width:720px;font-family:system-ui,-apple-system,'Noto Sans JP',sans-serif">
+          <defs>
+            <marker id="st-arr" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M0 1L10 5L0 9z" fill="#7da0b2"/></marker>
+            <marker id="st-mint" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M0 1L10 5L0 9z" fill="#72e2c5"/></marker>
+            <marker id="st-err" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M0 1L10 5L0 9z" fill="#ff7373"/></marker>
+            <marker id="st-warn" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M0 1L10 5L0 9z" fill="#ffce87"/></marker>
+          </defs>
+          <!-- Global interrupt banner -->
+          <rect x="20" y="14" width="880" height="32" rx="6" fill="#231c15" stroke="#ffce8755"/>
+          <text x="460" y="34" text-anchor="middle" fill="#ffce87" font-size="11.5">全状態から割り込み可：通話 5 分上限（DONE） / 在席喪失 30 秒再確認（DONE） / 右スワイプ・背面・消灯・設定（即録音停止→IDLE）</text>
+
+          <!-- Main forward edges -->
+          <line x1="130" y1="120" x2="174" y2="120" stroke="#72e2c5" stroke-width="1.8" marker-end="url(#st-mint)"/>
+          <line x1="306" y1="120" x2="350" y2="120" stroke="#72e2c5" stroke-width="1.8" marker-end="url(#st-mint)"/>
+          <line x1="482" y1="120" x2="526" y2="120" stroke="#72e2c5" stroke-width="1.8" marker-end="url(#st-mint)"/>
+          <line x1="658" y1="120" x2="702" y2="120" stroke="#72e2c5" stroke-width="1.8" marker-end="url(#st-mint)"/>
+
+          <!-- REPLYING -> LISTENING loop -->
+          <path d="M 768 92 C 768 56, 416 56, 416 88" fill="none" stroke="#72e2c5" stroke-width="1.7" marker-end="url(#st-mint)"/>
+          <text x="592" y="80" text-anchor="middle" fill="#8be8d0" font-size="10.5">再生完了 or タップ割込（4 往復目まで・往復 +1）</text>
+
+          <!-- REPLYING -> DONE -->
+          <path d="M 768 148 L 768 188" fill="none" stroke="#7da0b2" stroke-width="1.6" marker-end="url(#st-arr)"/>
+          <text x="826" y="173" text-anchor="middle" fill="#9eb5c2" font-size="9.5">5 往復目 / 相手終了</text>
+
+          <!-- LISTENING -> DONE -->
+          <path d="M 416 148 L 416 212 L 700 212" fill="none" stroke="#7da0b2" stroke-width="1.4" marker-end="url(#st-arr)"/>
+          <text x="564" y="205" text-anchor="middle" fill="#9eb5c2" font-size="10">無音（10s / 15s / 30s）・相手終了</text>
+
+          <!-- PREPARING/WAITING -> ERROR -->
+          <path d="M 240 148 L 240 206 L 284 206" fill="none" stroke="#ff7373" stroke-width="1.3" stroke-dasharray="4 3" marker-end="url(#st-err)"/>
+          <path d="M 592 148 L 592 178 L 352 178 L 352 188" fill="none" stroke="#ff7373" stroke-width="1.2" stroke-dasharray="4 3" marker-end="url(#st-err)"/>
+
+          <!-- ERROR -> IDLE (8s) -->
+          <path d="M 288 228 L 96 228 L 96 152" fill="none" stroke="#ff7373" stroke-width="1.4" marker-end="url(#st-err)"/>
+          <text x="192" y="244" text-anchor="middle" fill="#e6a3a3" font-size="10">8 秒後（IDLE）</text>
+
+          <!-- ERROR -> PREPARING (tap retry) -->
+          <path d="M 288 216 L 210 216 L 210 152" fill="none" stroke="#ffce87" stroke-width="1.3" stroke-dasharray="4 3" marker-end="url(#st-warn)"/>
+          <text x="200" y="182" text-anchor="end" fill="#ffce87" font-size="9.5">タップ再試行</text>
+
+          <!-- DONE -> IDLE (routed cleanly below ERROR) -->
+          <path d="M 768 238 L 768 272 L 58 272 L 58 152" fill="none" stroke="#7da0b2" stroke-width="1.5" marker-end="url(#st-arr)"/>
+          <text x="450" y="288" text-anchor="middle" fill="#9eb5c2" font-size="10">DONE → IDLE（stopMicNow 後に /voice/end-call を裏送信・待機へ戻る）</text>
+
+          <!-- State Nodes (keyboard focusable) -->
+          <g class="sm-node" data-node="IDLE" tabindex="0" role="button" aria-label="IDLE 待機中"><rect x="20" y="92" width="110" height="56" rx="8" fill="#132330" stroke="#8492a2" stroke-width="1.8"/><text x="75" y="117" text-anchor="middle" fill="#e7f0f4" font-size="12" font-weight="700" font-family="ui-monospace,Menlo,monospace">IDLE</text><text x="75" y="135" text-anchor="middle" fill="#a0b3be" font-size="10">待機中 / idle</text></g>
+          <g class="sm-node" data-node="PREPARING" tabindex="0" role="button" aria-label="PREPARING 接続中 準備全体 60 秒"><rect x="176" y="92" width="130" height="56" rx="8" fill="#1c2330" stroke="#ffc440" stroke-width="1.8"/><text x="241" y="117" text-anchor="middle" fill="#ffc440" font-size="12" font-weight="700" font-family="ui-monospace,Menlo,monospace">PREPARING</text><text x="241" y="135" text-anchor="middle" fill="#c7b88c" font-size="10">準備全体 60 秒</text></g>
+          <g class="sm-node" data-node="LISTENING" tabindex="0" role="button" aria-label="LISTENING 聞き取り中"><rect x="352" y="92" width="130" height="56" rx="8" fill="#102b38" stroke="#4fc3f7" stroke-width="1.8"/><text x="417" y="117" text-anchor="middle" fill="#4fc3f7" font-size="12" font-weight="700" font-family="ui-monospace,Menlo,monospace">LISTENING</text><text x="417" y="135" text-anchor="middle" fill="#9fdbf5" font-size="10">聞き取り中</text></g>
+          <g class="sm-node" data-node="WAITING" tabindex="0" role="button" aria-label="WAITING 応答待ち 45 秒"><rect x="528" y="92" width="130" height="56" rx="8" fill="#232018" stroke="#ffc440" stroke-width="1.8"/><text x="593" y="117" text-anchor="middle" fill="#ffc440" font-size="12" font-weight="700" font-family="ui-monospace,Menlo,monospace">WAITING</text><text x="593" y="135" text-anchor="middle" fill="#d9c68d" font-size="10">応答待ち（45s）</text></g>
+          <g class="sm-node" data-node="REPLYING" tabindex="0" role="button" aria-label="REPLYING 返答中 半二重"><rect x="704" y="92" width="130" height="56" rx="8" fill="#132b1c" stroke="#66dc78" stroke-width="2"/><text x="769" y="117" text-anchor="middle" fill="#66dc78" font-size="12" font-weight="700" font-family="ui-monospace,Menlo,monospace">REPLYING</text><text x="769" y="135" text-anchor="middle" fill="#9ce6a7" font-size="10">返答中（半二重）</text></g>
+          <g class="sm-node" data-node="DONE" tabindex="0" role="button" aria-label="DONE 通話終了"><rect x="704" y="190" width="130" height="48" rx="8" fill="#132330" stroke="#7da0b2" stroke-width="1.6"/><text x="769" y="212" text-anchor="middle" fill="#e7f0f4" font-size="12" font-weight="700" font-family="ui-monospace,Menlo,monospace">DONE</text><text x="769" y="228" text-anchor="middle" fill="#a0b3be" font-size="10">通話終了 / 歯止め更新</text></g>
+          <g class="sm-node" data-node="ERROR" tabindex="0" role="button" aria-label="ERROR エラー 8 秒"><rect x="290" y="190" width="110" height="48" rx="8" fill="#35191a" stroke="#ff5c5c" stroke-width="1.6"/><text x="345" y="212" text-anchor="middle" fill="#ff8f8f" font-size="12" font-weight="700" font-family="ui-monospace,Menlo,monospace">ERROR</text><text x="345" y="228" text-anchor="middle" fill="#e2b4b4" font-size="10">エラー（8s）</text></g>
+        </svg>
+      </div>
+
+      <div class="md-state-info" id="sm-detail" aria-live="polite">
+        <div><strong id="sm-detail-name">REPLYING</strong><span class="md-badge mint" id="sm-detail-pose">pose: talking</span></div>
+        <p id="sm-detail-text">返答の PCM を再生し字幕を追記。半二重のためマイク送信は抑止します。再生と応答の終了が揃うか、画面タップで割り込む（応答が開いていれば response.cancel）と往復を +1 し、4 往復目までなら LISTENING、5 往復目なら DONE へ進みます。</p>
+      </div>
+
+      <div class="md-deeplinks">
+        <a class="md-deeplink" href="muse-direct-design.html#transitions">画面 B・設定画面 5 状態の全遷移表と A↔B・待機時計の関係を HTML 設計書で見る <span aria-hidden="true">→</span></a>
+      </div>
+    </section>
+
+    <section class="shell section-block" id="roadmap" aria-labelledby="roadmap-title">
+      <div class="section-heading">
+        <div><p class="eyebrow">04 / Spike &amp; Roadmap</p><h2 id="roadmap-title">M0〜M7 実装完了。<br class="mobile-only">Echo Show 5 で実機確認済み。</h2></div>
+        <p class="section-aside">2026-12-22 時点（Echo Show 5 第 1 世代）<br>単体テスト 1,247 件・<code>install.sh</code> 377 件通過。</p>
+      </div>
+
+      <div class="md-metrics">
+        <div class="md-metric"><span class="micro-label">UNIT TESTS</span><strong>1,247 件</strong><span>Gradle JUnit 全通過（失敗・スキップ 0）、<code>install.sh</code> 377 件</span></div>
+        <div class="md-metric"><span class="micro-label">BLE PAIRING</span><strong>26.4 秒</strong><span>Echo Show 5（<code>checkers</code>）で位置情報権限なし・固定 SSID</span></div>
+        <div class="md-metric"><span class="micro-label">DEBUG APK</span><strong>15.43 MiB</strong><span><code>16,174,288</code> B・ネイティブ <code>.so</code> 0 件（依存 3 件）</span></div>
+        <div class="md-metric"><span class="micro-label">STATUS</span><strong>M0〜M7 完了</strong><span><code>echo-muse</code> 削除済み・残件 3 点は下に明記</span></div>
+      </div>
+
+      <div class="md-table-wrap">
+        <table class="md-table">
+          <thead><tr><th>段</th><th>内容</th><th>主な受け入れ条件</th><th>依存</th></tr></thead>
+          <tbody>
+            <tr><td><code>M0</code></td><td><span class="md-badge mint">完了</span> 実機スパイク（O-21 固定 SSID 26.4 秒 / O-26 制御リンクなし通話 / Keystore <code>isInsideSecureHardware=false</code> / MR-17 / MR-15 観察）</td><td>調査項目の確定</td><td>—</td></tr>
+            <tr><td><code>M1</code></td><td><span class="md-badge mint">完了</span> 依存 3 件追加・sha256 検証・<code>THIRD_PARTY_NOTICES.md</code>・プロトコル移植と適合テスト</td><td>AC39, AC40, AC42</td><td>M0</td></tr>
+            <tr><td><code>M2</code></td><td><span class="md-badge mint">完了</span> <code>MuseStore</code>（Keystore 暗号化・ジャーナル）、<code>sdk_token.in</code> 取込、<code>install.sh</code></td><td>AC22, AC27</td><td>M1</td></tr>
+            <tr><td><code>M3</code></td><td><span class="md-badge mint">完了</span> <code>MuseTokenKeeper</code>（3 時間更新・<code>device_id=nodeId</code>・認証失敗の扱い）</td><td>AC28</td><td>M2</td></tr>
+            <tr><td><code>M4</code></td><td><span class="md-badge mint">完了</span> BLE ペアリング（1 台固定・打ち切り・<code>BtNameGuard</code>）・設定画面 5 状態（「確認待ち」廃止反映）</td><td>AC21, AC23〜AC26</td><td>M2</td></tr>
+            <tr><td><code>M5</code></td><td><span class="md-badge mint">完了</span> 経路分岐（<code>VoiceRoute</code> / <code>VoiceAvailability</code> / <code>selfPaced</code> 契約・歯止め）</td><td>AC29(b)〜(f), AC36</td><td>M1</td></tr>
+            <tr><td><code>M6</code></td><td><span class="md-badge mint">完了</span> 通話本体（<code>MicAudioSource</code> 24kHz・<code>GatedPcmSource</code>・<code>PcmStreamPlayer</code>・<code>MuseCall</code>）</td><td>AC29(a), AC30, AC32〜35, AC37, AC38</td><td>M3, M5</td></tr>
+            <tr><td><code>M7</code></td><td><span class="md-badge mint">完了</span> 実機確認（AC22/23/24/27 再起動耐性/28/31 音声つき 5 往復×2 本/35）・バッファ調整（短尺チャイム・12 KiB）・<code>echo-muse</code> 削除（O-22）。残件: AC32 体感記録・実機「解除」・SDK トークン失効反映時間</td><td>AC31, AC41</td><td>M4, M6</td></tr>
+          </tbody>
+        </table>
+      </div>
+
+      <div class="md-accept-note">
+        <strong>残存リスク MR-14（受容済み・2026-12-19 利用者判断）:</strong> Muse の BLE ペアリング（community 方式）は相手認証を持たず、受付中に近くの第三者が間に入るリスクを Panel 側では完全に防げません。受付 3 分・出力 MEDIUM・1 台固定・確認直後のトークン更新で抑えたうえで、家庭内運用を前提にこの残存リスクを受容して進行します。詳細は <a href="muse-direct-design.html#security" style="color:var(--mint)">HTML 設計書 §6 安全面・リスク</a> を参照してください。
+      </div>
+
+      <div class="md-deeplinks">
+        <a class="md-deeplink" href="muse-direct-design.html#roadmap">M0〜M7 の実装計画と依存関係を HTML 設計書で見る <span aria-hidden="true">→</span></a>
+        <a class="md-deeplink" href="muse-direct-design.html#requirements">要件 R21〜R44・受け入れ条件 AC21〜AC42 を見る <span aria-hidden="true">→</span></a>
+      </div>
+    </section>
+
+    <section class="shell docs-section" aria-labelledby="docs-title">
+      <div>
+        <p class="eyebrow">Linked Documents</p>
+        <h2 id="docs-title">LP と設計書を、行き来する。</h2>
+        <p>画面案・データフロー・画面遷移・定数表・リスク台帳・受け入れ条件を、相互リンクした自己完結 HTML と Markdown で管理しています。</p>
+        <p class="md-note-line">※ GitHub 上の Markdown リンク（<code>blob/main/...</code>）は <code>main</code> 統合後に有効になります。設計書の全文は <a href="muse-direct-design.html" style="color:var(--mint)">HTML 設計書</a> に収録しています。</p>
+      </div>
+      <div class="doc-links">
+        <a href="muse-direct-design.html"><span>01 / HTML DESIGN</span><strong>Muse 直結 HTML 設計書 <span aria-hidden="true">↗</span></strong></a>
+        <a href="index.html"><span>02 / PANEL LP</span><strong>Miharashi Panel 紹介ページ <span aria-hidden="true">↗</span></strong></a>
+        <a href="https://github.com/ysogabe/miharashi-panel/blob/main/docs/muse-direct/prd.md"><span>03 / PRD</span><strong>docs/muse-direct/prd.md <span aria-hidden="true">↗</span></strong></a>
+        <a href="https://github.com/ysogabe/miharashi-panel/blob/main/docs/muse-direct/design.md"><span>04 / DESIGN MD</span><strong>docs/muse-direct/design.md <span aria-hidden="true">↗</span></strong></a>
+      </div>
+    </section>
+  </main>
+
+  <footer class="shell footer">
+    <span>Miharashi Panel <span class="footer-separator">/</span> Muse Direct（M0〜M7 実機確認済み）</span>
+    <span><a href="index.html">Panel LP</a> · <a href="muse-direct-design.html">HTML 設計書</a> · 2026.12.22</span>
+  </footer>
+
+  <script>
+    (function () {
+      const tabB = document.getElementById('tab-b');
+      const tabS = document.getElementById('tab-settings');
+      const panelB = document.getElementById('panel-b');
+      const panelS = document.getElementById('panel-settings');
+      function switchTab(isB) {
+        tabB.setAttribute('aria-selected', String(isB));
+        tabS.setAttribute('aria-selected', String(!isB));
+        panelB.hidden = !isB;
+        panelS.hidden = isB;
+      }
+      tabB.addEventListener('click', () => switchTab(true));
+      tabS.addEventListener('click', () => switchTab(false));
+
+      const screenStates = {
+        idle: {
+          mic: false, avatar: 'images/daidai-idle.png', card: false, guide: false, brain: false,
+          chipClass: '', chipText: '待機中', transcript: '', reply: '', hint: '話しかけてください',
+          tapPill: false, error: '', meta: '<strong>状態: IDLE（待機中）</strong> — 通話が終了した状態。<code>daidai_idle_seconds</code>（既定 60 秒）の無操作で操作盤 A に戻ります。'
+        },
+        connecting: {
+          mic: false, avatar: 'images/daidai-working.png', card: false, guide: false, brain: true,
+          chipClass: 'working', chipText: '接続中', transcript: '', reply: '', hint: '通話の準備をしています…',
+          tapPill: false, error: '', meta: '<strong>状態: PREPARING</strong> — 「外へ出る」表記を先に描画し、更新確認 → <code>/fetch_vms</code> → <code>wss + Noise XX</code> を試行します（全体期限 60 秒）。'
+        },
+        waking: {
+          mic: false, avatar: 'images/daidai-working.png', card: false, guide: false, brain: true,
+          chipClass: 'working', chipText: 'だいだいを起こしています', transcript: '', reply: '', hint: '起床を待っています（全体期限 60 秒）',
+          tapPill: false, error: '', meta: '<strong>状態: PREPARING（起床待ち）</strong> — 最初の wss 試行が「届かない」で終わったときだけ <code>/vm/wake</code> を 1 回送り、VM 一覧と通話用トークンを再取得して wss を再試行します（§5.4）。'
+        },
+        listening: {
+          mic: true, avatar: 'images/daidai-listening.png', card: false, guide: false, brain: true,
+          chipClass: 'listening', chipText: '聞き取り中', transcript: '', reply: '', hint: '話しかけてください',
+          tapPill: false, error: '', meta: '<strong>状態: LISTENING</strong> — 表記描画の確認（1.5 秒以内）と開始チャイム 300 ms 後にマイクを開き、24 kHz / 40 ms PCM を送信します。'
+        },
+        waiting: {
+          mic: true, avatar: 'images/daidai-working.png', card: false, guide: false, brain: true,
+          chipClass: 'working', chipText: '応答待ち', transcript: '「今日の天気を教えて」（表示例）', reply: '', hint: '',
+          tapPill: false, error: '', meta: '<strong>状態: WAITING</strong> — 相手が応答を生成中（期限 45 秒）。通話中も「外へ出る」表記は表示したままです。'
+        },
+        replying: {
+          mic: true, avatar: 'images/daidai-talking.png', card: false, guide: false, brain: true,
+          chipClass: 'replying', chipText: '返答中', transcript: '「今日の天気を教えて」（表示例）',
+          reply: '今日は晴れ、最高気温は 14 度です。風はおだやかで過ごしやすい一日になりそうです。',
+          hint: '', tapPill: true, error: '',
+          meta: '<strong>状態: REPLYING（半二重）</strong> — 返答音声を再生中はマイク送信を抑止。画面をタップすると再生破棄＋（応答が開いていれば）<code>response.cancel</code> で聞き取りに戻ります（5 往復目は通話を終了）。'
+        },
+        notice: {
+          mic: true, avatar: 'images/daidai-listening.png', card: true, guide: false, brain: true,
+          chipClass: 'listening', chipText: '聞き取り中', transcript: '', reply: '', hint: '話しかけてください',
+          tapPill: false, error: '', meta: '<strong>通知カード付き自動切替</strong> — 在席ゲート通過かつ自動起動の歯止め内のときのみマイクを開き、30 秒ごとに在席を再確認します。'
+        },
+        error: {
+          mic: false, avatar: 'images/daidai-idle.png', card: false, guide: false, brain: false,
+          chipClass: 'error', chipText: 'エラー', transcript: '', reply: '', hint: '',
+          tapPill: false, error: 'だいだいに届きません。ネットワークを確かめてください',
+          meta: '<strong>状態: ERROR（8 秒表示）</strong> — 相手文字列を出さず固定文言を表示。タップで再試行、右スワイプで操作盤 A に戻ります。'
+        },
+        guide: {
+          mic: false, avatar: 'images/daidai-idle.png', card: false, guide: true, brain: false,
+          guideTitle: '設定で Muse とつないでください',
+          guideBody: '1. パソコンから install.sh --muse-sdk-token-file で SDK トークンを登録する\n2. 右へスワイプして操作盤に戻り、「設定」を開く\n3. 「ペアリング開始」を押し、スマホの Muse アプリで追加する',
+          chipClass: '', chipText: '', transcript: '', reply: '', hint: '', tapPill: false, error: '',
+          meta: '<strong>未登録案内</strong> — 経路が muse でも未登録ならブリッジへは切り替えず、マイクも 1 回も開きません。'
+        },
+        invalid: {
+          mic: false, avatar: 'images/daidai-idle.png', card: false, guide: true, brain: false,
+          guideTitle: '設定で Muse とつなぎ直してください',
+          guideBody: '更新 API の 401 等でペアリングが無効になった状態です。\n右へスワイプして設定を開き、もう一度ペアリングしてください。\n（接続から 24 時間以内は専用の警告文言を表示します）',
+          chipClass: '', chipText: '', transcript: '', reply: '', hint: '', tapPill: false, error: '',
+          meta: '<strong>無効案内</strong> — 保存は消さずに「無効」の印を付け、再ペアリングを案内します。'
+        }
+      };
+
+      let currentScreen = 'replying';
+      let turns = 0;
+      let toastTimer = 0;
+      const echoScreen = document.getElementById('echo-screen');
+      const echoMic = document.getElementById('echo-mic');
+      const echoAvatar = document.getElementById('echo-avatar-img');
+      const echoCard = document.getElementById('echo-card');
+      const echoStatus = document.getElementById('echo-status');
+      const echoChip = document.getElementById('echo-chip');
+      const echoTranscript = document.getElementById('echo-transcript');
+      const echoReply = document.getElementById('echo-reply');
+      const echoGuide = document.getElementById('echo-guide');
+      const echoGuideTitle = document.getElementById('echo-guide-title');
+      const echoGuideBody = document.getElementById('echo-guide-body');
+      const echoBrain = document.getElementById('echo-brain');
+      const echoMeta = document.getElementById('echo-meta-desc');
+      const echoToast = document.getElementById('echo-tap-toast');
+      const echoTurns = document.getElementById('echo-turns');
+
+      function updateTurnsLabel() {
+        echoTurns.textContent = turns + '/5';
+      }
+      function showToast(msg) {
+        echoToast.textContent = msg;
+        clearTimeout(toastTimer);
+        echoToast.classList.add('show');
+        toastTimer = setTimeout(() => echoToast.classList.remove('show'), 2400);
+      }
+
+      function renderScreen(key) {
+        currentScreen = key;
+        const s = screenStates[key];
+        document.querySelectorAll('#panel-b .md-controls button[data-state]').forEach(b => {
+          b.setAttribute('aria-pressed', String(b.dataset.state === key));
+        });
+        echoMic.hidden = !s.mic;
+        echoAvatar.src = s.avatar;
+        echoCard.hidden = !s.card;
+        echoStatus.hidden = s.guide;
+        echoStatus.classList.toggle('with-card', s.card);
+        echoReply.hidden = s.guide;
+        echoReply.classList.toggle('with-card', s.card);
+        echoGuide.hidden = !s.guide;
+        if (s.guide) {
+          echoGuideTitle.textContent = s.guideTitle;
+          echoGuideBody.textContent = s.guideBody;
+        }
+        echoBrain.hidden = !s.brain;
+        echoChip.className = 'echo-chip ' + s.chipClass;
+        echoChip.textContent = s.chipText;
+        echoTranscript.textContent = s.transcript;
+        echoReply.innerHTML = '';
+        if (s.error) {
+          const b = document.createElement('div');
+          b.className = 'echo-error-bubble';
+          b.textContent = s.error;
+          echoReply.appendChild(b);
+        } else if (s.reply) {
+          const p = document.createElement('p');
+          p.className = 'echo-reply-text';
+          p.textContent = s.reply;
+          echoReply.appendChild(p);
+          if (s.tapPill) {
+            const pill = document.createElement('span');
+            pill.className = 'echo-tap-pill';
+            pill.textContent = turns >= 4 ? '画面タップで返答を止めて通話終了（5/5）' : '画面タップで返答を止めて聞き取りに戻る';
+            echoReply.appendChild(pill);
+          }
+        } else if (s.hint) {
+          const p = document.createElement('p');
+          p.className = 'echo-reply-hint';
+          p.textContent = s.hint;
+          echoReply.appendChild(p);
+        }
+        echoScreen.classList.toggle('is-tappable', key === 'replying' || key === 'error');
+        echoMeta.innerHTML = s.meta;
+        updateTurnsLabel();
+      }
+
+      document.querySelectorAll('#panel-b .md-controls button[data-state]').forEach(btn => {
+        btn.addEventListener('click', () => {
+          const next = btn.dataset.state;
+          if (next === 'replying' && turns >= 5) turns = 0;
+          if (next === 'idle' || next === 'guide' || next === 'invalid') turns = 0;
+          renderScreen(next);
+        });
+      });
+      document.getElementById('echo-reset-turns').addEventListener('click', () => {
+        turns = 0;
+        renderScreen(currentScreen);
+      });
+      function triggerEchoTap() {
+        if (currentScreen === 'replying') {
+          turns += 1;
+          if (turns >= 5) {
+            renderScreen('idle');
+            showToast('5 往復目の上限（R33）に到達 → 通話を終了して待機中へ');
+          } else {
+            renderScreen('listening');
+            showToast('割り込み → 再生停止（応答が開いていれば response.cancel）→ ' + turns + '/5');
+          }
+        } else if (currentScreen === 'error') {
+          turns = 0;
+          renderScreen('connecting');
+          showToast('タップで再試行 → PREPARING');
+        }
+      }
+      echoScreen.addEventListener('click', triggerEchoTap);
+      echoScreen.addEventListener('keydown', e => {
+        if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); triggerEchoTap(); }
+      });
+
+      const pairStates = {
+        unregistered: { cls: '', title: '状態: 未登録', body: 'SDK トークンがまだ登録されていません。PC から <code>./scripts/install.sh --muse-sdk-token-file &lt;file&gt;</code> を実行してください。', btns: [{ label: 'ペアリング開始', action: 'pair', disabled: true, primary: true }] },
+        token: { cls: '', title: '状態: トークン登録済み', body: 'SDK トークン指紋: <code>a1b2c3d4</code>（先頭文字や平文は表示・保存しません）。<br>Bluetooth をオンにして受付を開始します。', btns: [{ label: 'ペアリング開始（3 分）', action: 'pair', primary: true, routeMuse: true }] },
+        advertising: { cls: 'warn', title: '状態: 受付中（残り 02:45）', body: '広告名: <code>MuseGadgetDF7092</code>（出力 MEDIUM）<br>つないできた機器: 1 台<br>※ 受付中は画面を消灯させず、最初に書き込んだ 1 台に固定します。Wi-Fi は <code>Use current connection</code> を選んでください。', btns: [{ label: 'スマホで追加完了（模擬）', action: 'phone', routeMuse: true }, { label: '受付を停止', action: 'stop' }] },
+        connected: { cls: '', title: '状態: 接続済み', body: '3 時間ごとに前面でアクセストークンを自動更新します。解除すると端末内のトークンと Keystore 鍵を削除します。<br>※ 常時接続しないため、スマホの Muse アプリの「デバイス」一覧には表示されません（画面 B を開いたときだけ接続します）。', btns: [{ label: '解除（確認つき）', action: 'unpair', danger: true }] },
+        invalid: { cls: 'err', title: '状態: 無効（接続から 24 時間以内）', body: 'ほかの機器がトークンを使った可能性があります。Muse アプリで操作盤を削除し、SDK トークンを発行し直してください。', btns: [{ label: '解除してやり直す', action: 'unpair', danger: true }] }
+      };
+      let currentRoute = 'muse';
+      let currentPair = 'advertising';
+      let btOn = true;
+      let unpairArmed = false;
+      let pairFeedback = '';
+      let bridgeFeedback = '';
+
+      function renderSettings() {
+        document.querySelectorAll('#sm-routes label').forEach(l => {
+          l.classList.toggle('is-on', l.querySelector('input').value === currentRoute);
+        });
+        document.getElementById('sm-bridge-test').disabled = currentRoute !== 'bridge';
+        document.getElementById('sm-bridge-feedback').textContent = bridgeFeedback;
+        const p = pairStates[currentPair];
+        document.querySelectorAll('#panel-settings .md-controls button[data-pair]').forEach(b => {
+          b.setAttribute('aria-pressed', String(b.dataset.pair === currentPair));
+        });
+        const t = document.getElementById('sm-pair-title');
+        t.className = 'sm-status-line ' + p.cls;
+        t.textContent = p.title;
+        let bodyHtml = p.body;
+        if (currentRoute !== 'muse' && currentPair === 'advertising') {
+          bodyHtml += '<br><span style="color:#ffce87">※ 状態見本を表示中。経路が ' + currentRoute + ' の実機では Muse 通信 0 回のため、受付・更新は実行できません。</span>';
+        }
+        document.getElementById('sm-pair-body').innerHTML = bodyHtml;
+        const wrap = document.getElementById('sm-pair-actions');
+        wrap.innerHTML = '';
+        p.btns.forEach(def => {
+          const b = document.createElement('button');
+          b.type = 'button';
+          b.className = 'sm-btn' + (def.primary ? ' primary' : '') + (def.danger ? ' danger' : '');
+          b.textContent = (def.action === 'unpair' && unpairArmed) ? 'もう一度押して解除を確定' : def.label;
+          b.disabled = Boolean(def.disabled || (def.routeMuse && currentRoute !== 'muse'));
+          b.addEventListener('click', () => handlePairAction(def.action));
+          wrap.appendChild(b);
+        });
+        document.getElementById('sm-pair-feedback').textContent = pairFeedback;
+      }
+
+      function handlePairAction(action) {
+        if (action === 'pair') {
+          if (currentRoute !== 'muse') return;
+          if (!btOn) { pairFeedback = 'Bluetooth を入れてください（勝手には入れません）'; renderSettings(); return; }
+          currentPair = 'advertising'; unpairArmed = false; pairFeedback = '受付を開始しました（出力 MEDIUM・3 分間）。';
+        } else if (action === 'phone') {
+          if (currentRoute !== 'muse') return;
+          currentPair = 'connected'; unpairArmed = false; pairFeedback = '広告を止め Bluetooth 名を戻しました。「接続済み」へ直接遷移し、初回トークン更新を実行しました（2026-12-22 方針：確認待ち廃止）。';
+        } else if (action === 'stop') {
+          currentPair = 'token'; unpairArmed = false; pairFeedback = '受付を停止し、Bluetooth 名を戻しました。';
+        } else if (action === 'unpair') {
+          if (!unpairArmed) { unpairArmed = true; pairFeedback = '確認のため、もう一度押すと端末内のトークンと鍵を削除します。'; renderSettings(); return; }
+          currentPair = 'unregistered'; unpairArmed = false; pairFeedback = '端末の保存と鍵を消しました。緊急停止・無効化は gadgets.muse.ai/settings/sdk-tokens で SDK トークンを失効・再発行してください。';
+        }
+        renderSettings();
+      }
+
+      document.getElementById('sm-bridge-test').addEventListener('click', () => {
+        if (currentRoute !== 'bridge') return;
+        bridgeFeedback = 'GET /v1/health を模擬送信（実機ホスト側ブリッジは未実装のため結果表示なし）。';
+        renderSettings();
+      });
+      document.getElementById('sm-bt-toggle').addEventListener('change', e => {
+        btOn = e.target.checked;
+        pairFeedback = '';
+        renderSettings();
+      });
+      document.querySelectorAll('#panel-settings .md-controls button[data-pair]').forEach(btn => {
+        btn.addEventListener('click', () => {
+          currentPair = btn.dataset.pair; unpairArmed = false; pairFeedback = '';
+          renderSettings();
+        });
+      });
+      document.querySelectorAll('#sm-routes input').forEach(inp => {
+        inp.addEventListener('change', () => {
+          currentRoute = inp.value; bridgeFeedback = '';
+          if (currentPair === 'advertising' && currentRoute !== 'muse') {
+            currentPair = 'token'; pairFeedback = '経路変更のため受付を停止し、Bluetooth 名を戻しました。';
+          } else {
+            pairFeedback = '';
+          }
+          renderSettings();
+        });
+      });
+      renderScreen('replying');
+      renderSettings();
+
+      const nodeDetails = {
+        IDLE: { pose: 'pose: idle', text: '待機状態。画面 B が確定すると PREPARING へ遷移します。daidai_idle_seconds（既定 60 秒）の無操作で操作盤 A に戻ります。' },
+        PREPARING: { pose: 'pose: working', text: '「外へ出る」表記を先に描き、更新確認 → /fetch_vms → wss + Noise XX を試行します。届かない場合だけ /vm/wake を 1 回送り、VM 一覧と通話用トークンを再取得して wss を再試行します（リンク後 35 秒、準備全体 60 秒が期限）。' },
+        LISTENING: { pose: 'pose: listening', text: '表記描画とチャイム 300 ms 後にマイクを開き、24 kHz / 40 ms PCM を送信。無音は初回 10 秒、発話後 15 秒（質問後 30 秒）で DONE へ。' },
+        WAITING: { pose: 'pose: working', text: '相手が応答を生成中（期限 45 秒）。返答が届くと REPLYING、期限超過や切断は ERROR へ遷移します。' },
+        REPLYING: { pose: 'pose: talking', text: '返答の PCM を再生し字幕を追記。半二重のためマイク送信は抑止します。再生と応答の終了が揃うか、画面タップで割り込む（応答が開いていれば response.cancel）と往復を +1 し、4 往復目までなら LISTENING、5 往復目なら DONE へ進みます。' },
+        DONE: { pose: 'pose: idle', text: '録音を止めてから /voice/end-call を非同期送信（6 秒上限）。AutoSwitchPolicy に結果を伝えて見送り状態を更新し、IDLE に戻ります。' },
+        ERROR: { pose: 'pose: idle', text: '固定文言（MuseText）で 8 秒間エラーを表示。8 秒後に IDLE へ戻るほか、タップで再試行（PREPARING）、右スワイプでいつでも操作盤 A に戻れます。' }
+      };
+      function selectNode(node) {
+        const name = node.dataset.node;
+        const info = nodeDetails[name];
+        if (!info) return;
+        document.getElementById('sm-detail-name').textContent = name;
+        document.getElementById('sm-detail-pose').textContent = info.pose;
+        document.getElementById('sm-detail-text').textContent = info.text;
+        document.querySelectorAll('.sm-node').forEach(n => {
+          n.style.opacity = n.dataset.node === name ? '1' : '0.68';
+        });
+      }
+      document.querySelectorAll('.sm-node').forEach(node => {
+        node.addEventListener('click', () => selectNode(node));
+        node.addEventListener('keydown', e => {
+          if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); selectNode(node); }
+        });
+      });
+    })();
+  </script>
+</body>
+</html>

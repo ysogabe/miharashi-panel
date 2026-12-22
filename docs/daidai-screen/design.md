@@ -660,7 +660,7 @@ stateDiagram-v2
 | Intent | 他アプリが Intent でマイクを開かせる | Intent の extras からページ指定・マイク起動を受けない。`onResume` は常に A から始める |
 | 権限 | `RECORD_AUDIO` は危険な権限 | 運用は `adb shell pm grant`（`install.sh`）。キオスク運用ではダイアログが出ないため、未許可なら B に手順を案内 |
 | 運用 | debug ビルドの `run-as`、ネットワーク ADB の常時有効 | 導入後はネットワーク ADB を無効にし、adb の RSA 認証を有効のままにする（USAGE.md に書く）。長く運用するなら release ビルドで設定を入れる経路も検討 |
-| 止め方 | 利用者がマイクを止めたい | ① 本体のマイクオフスイッチ（一次手段。`mic_silent` で検出し案内する）、② `daidai_url` を空にすると音声機能が完全に止まる、③ `pm revoke … RECORD_AUDIO`。USAGE.md に書く |
+| 止め方 | 利用者がマイクを止めたい | ① 本体のマイクオフスイッチ（一次手段。`mic_silent` で検出し案内する）、② **経路によらない止め方は `voice_route` を `off` にすること**（`./scripts/install.sh --voice-route off` または設定画面で「音声は無効」）。`daidai_url` を空にする方法は `bridge` 経路のみに効き、`muse` 経路は止まらない（[Muse 直結 設計 §7](../muse-direct/design.md#7-安全面)）、③ `pm revoke … RECORD_AUDIO`。USAGE.md に書く |
 
 ## 8. 設定画面・導入手順の変更
 

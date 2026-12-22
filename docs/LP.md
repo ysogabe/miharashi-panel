@@ -4,8 +4,9 @@ Miharashi Panel の紹介ページは、このリポジトリでアプリと一�
 
 - 公開先: https://ysogabe.github.io/miharashi-panel/
 - 本文: [site/index.html](../site/index.html)
+- Muse 直結のページ: [site/muse-direct.html](../site/muse-direct.html)（LP・インタラクティブ画面案）、[site/muse-direct-design.html](../site/muse-direct-design.html)（HTML 設計書・自己完結）
 - 見た目: `site/styles.css`、`site/shots.css`、`site/panel.css`
-- 画像: `site/images/panel-v020.png` (Echo Show 5 の実機、960×480、2026-10-16 撮影)
+- 画像: `site/images/panel-v020.png` (Echo Show 5 の実機、960×480、2026-10-16 撮影)、`site/images/daidai-{idle,listening,working,talking}.png` (アプリ同梱アバター PNG のコピー、Muse 直結の画面案で使用)
 - 公開処理: [.github/workflows/pages.yml](../.github/workflows/pages.yml)
 
 ## 内容を更新する
