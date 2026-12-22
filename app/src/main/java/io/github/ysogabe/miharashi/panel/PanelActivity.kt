@@ -2,6 +2,7 @@ package io.github.ysogabe.miharashi.panel
 
 import android.app.Activity
 import android.app.KeyguardManager
+import android.content.Context
 import android.content.Intent
 import android.net.ConnectivityManager
 import android.net.Network
@@ -14,6 +15,16 @@ import android.widget.Toast
 import android.view.WindowInsets
 import android.view.WindowInsetsController
 import android.view.WindowManager
+import io.github.ysogabe.miharashi.panel.muse.AndroidBtNamePort
+import io.github.ysogabe.miharashi.panel.muse.BtNameGuard
+import io.github.ysogabe.miharashi.panel.muse.MuseAppServices
+import io.github.ysogabe.miharashi.panel.muse.MuseStore
+import io.github.ysogabe.miharashi.panel.muse.MuseTokenKeeper
+import io.github.ysogabe.miharashi.panel.muse.MuseVoiceRuntime
+import io.github.ysogabe.miharashi.panel.muse.SdkTokenImportResult
+import io.github.ysogabe.miharashi.panel.muse.SharedPrefsBtNameStorage
+import java.io.File
+import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.math.abs
 
@@ -29,6 +40,19 @@ class PanelActivity : Activity() {
     private lateinit var settings: Settings
     private lateinit var daidai: DaidaiController
     private lateinit var voice: DaidaiVoice
+    private lateinit var museStore: MuseStore
+    private lateinit var btNameGuard: BtNameGuard
+    private lateinit var museTokenKeeper: MuseTokenKeeper
+    private var sharedTokenKeeper = false
+    private val museStateListener: () -> Unit = {
+        main.post {
+            if (!isDestroyed) {
+                daidai.refreshUi()
+                voice.onAvailabilityChanged()
+            }
+        }
+    }
+    private val museIoExecutor = Executors.newSingleThreadExecutor { r -> Thread(r, "panel-muse-io").apply { isDaemon = true } }
     private var sync: KioskSync? = null
     private var lastEndpoint: Pair<String, String>? = null
     private lateinit var connectivity: ConnectivityManager
@@ -115,12 +139,45 @@ class PanelActivity : Activity() {
                 if (page == Page.B) main.postDelayed(pageTick, PAGE_TICK_MS)
             }
         })
+        museStore = testMuseStoreFactory?.invoke(this) ?: MuseAppServices.store(applicationContext)
+        btNameGuard = testBtNameGuardFactory?.invoke(this) ?: MuseAppServices.btNameGuard(applicationContext)
+        val hasNetwork = {
+            connectivity.getNetworkCapabilities(connectivity.activeNetwork)
+                ?.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) == true
+        }
+        val onMuseStateChanged = {
+            main.post {
+                if (!isDestroyed) {
+                    daidai.refreshUi()
+                    voice.onAvailabilityChanged()
+                }
+            }
+            Unit
+        }
+        val injectedKeeper = testMuseTokenKeeperFactory?.invoke(
+            museStore,
+            { settings.voiceRoute },
+            hasNetwork,
+            onMuseStateChanged,
+        )
+        if (injectedKeeper != null) {
+            sharedTokenKeeper = false
+            museTokenKeeper = injectedKeeper
+        } else {
+            sharedTokenKeeper = true
+            museTokenKeeper = MuseAppServices.tokenKeeper(applicationContext)
+            museTokenKeeper.addStateListener(museStateListener)
+        }
+        val availabilityFn = {
+            VoiceAvailability.evaluate(settings.voiceRoute, settings.daidai) { museStore.state() }
+        }
         // B の表示は DaidaiController(通知カード・未設定の案内)→ DaidaiVoice(音声の状態を重ねる)→ DaidaiView の順
         daidai = DaidaiController(
             pages, { settings.daidai }, { voice.onBaseUi(it) }, view::wake,
             renderUnread = { view.daidaiUnread = it },
             // 既読の伝達は panel のトークンで本体へ(KioskSync の送信用スレッド。ブリッジのトークンは使わない)
             sendAck = { id -> sync?.ackDaidai(id) },
+            availability = availabilityFn,
         )
         voice = DaidaiVoice(
             pages, daidai.policy, { settings.daidai },
@@ -129,9 +186,22 @@ class PanelActivity : Activity() {
             presence = { now -> daidai.presenceGate.evaluate(now) }, // 続きの往復ごとに毎回見る(S2-U9)
             // 挨拶の音声(段 G)。ブリッジと同じ接続先・トークンで取り、メモリにだけ持つ
             cueFactory = testCueFactory ?: CueSourceFactory { s -> CueStore.create(s, SystemClock::elapsedRealtime) },
+            availability = availabilityFn,
+            museRuntimeFactory = { l ->
+                testMuseRuntimeFactory?.invoke(l) { now -> daidai.presenceGate.evaluate(now) }
+                    ?: MuseVoiceRuntime(
+                        context = applicationContext,
+                        store = museStore,
+                        tokenKeeper = museTokenKeeper,
+                        listener = l,
+                        presenceEvaluator = { now -> daidai.presenceGate.evaluate(now) },
+                        mainHandler = main,
+                    )
+            },
         )
         daidai.entryListener = voice
         daidaiView.onErrorTap = voice::onErrorTapped // 再試行は利用者のタップだけ
+        daidaiView.onVoiceTap = voice::onVoiceTapped // 返答中のタップ割り込み(Muse 直結)
         daidaiView.onBrainNoticeDrawn = voice::onBrainNoticeDrawn // 「外へ出る」表記を描き終えたら、録音の開始の確認として返す(R15)
         light = LightSensorReader(this) { value ->
             lux = value
@@ -177,9 +247,30 @@ class PanelActivity : Activity() {
         lastEndpoint = endpoint
         view.configured = settings.configured
         // 通知の基準は、KioskSync を始める前に取り直す(最初の status が基準になる)。B の表示もここで組み直す
+        btNameGuard.restoreIfNeeded(isPairingActive = false)
+        if (!museIoExecutor.isShutdown) {
+            museIoExecutor.execute {
+                val res = try { museStore.importPendingSdkToken() } catch (_: Exception) { SdkTokenImportResult.NoPendingFile }
+                if (res is SdkTokenImportResult.Imported) {
+                    main.post {
+                        if (active && !isDestroyed) {
+                            daidai.refreshUi()
+                            voice.onAvailabilityChanged()
+                        }
+                    }
+                }
+            }
+        }
         daidai.start(view.state, endpoint)
-        // セッションは始めない(B の確定でだけ始まる)。接続先(URL・トークン)が変わっていたら古いセッションを捨てる
+        // セッションは始めない(B の確定でだけ始まる)。経路や接続先が変わっていたら古いセッションを捨てる
         voice.onResume()
+        if (sharedTokenKeeper) {
+            MuseAppServices.acquireKeeper(this, applicationContext, settings.voiceRoute == VoiceRoute.MUSE)
+        } else if (settings.voiceRoute == VoiceRoute.MUSE) {
+            museTokenKeeper.start()
+        } else {
+            museTokenKeeper.stop()
+        }
         // 設定から戻ったときも、ここから数え直す
         view.sleepTimeoutMs = settings.sleepMinutes * 60_000L
         view.wake()
@@ -193,6 +284,11 @@ class PanelActivity : Activity() {
 
     override fun onPause() {
         active = false
+        if (sharedTokenKeeper) {
+            MuseAppServices.releaseKeeper(this)
+        } else {
+            museTokenKeeper.stop()
+        }
         updateAvatarVideo()
         voice.stop() // 背面: マイクを止め、セッションのスレッドも片づける
         // ページを A に戻す(B のタイマーと、A の無操作判定の保留も止まる)
@@ -265,6 +361,12 @@ class PanelActivity : Activity() {
     }
 
     override fun onDestroy() {
+        if (sharedTokenKeeper) {
+            museTokenKeeper.removeStateListener(museStateListener)
+        } else {
+            museTokenKeeper.shutdown()
+        }
+        museIoExecutor.shutdownNow()
         voice.destroy()
         super.onDestroy()
     }
@@ -276,6 +378,10 @@ class PanelActivity : Activity() {
         internal var testVoiceRuntimeFactory: VoiceRuntimeFactory? = null
         internal var testStartSound: StartSound? = null
         internal var testCueFactory: CueSourceFactory? = null
+        internal var testMuseStoreFactory: ((Context) -> MuseStore)? = null
+        internal var testMuseRuntimeFactory: ((VoiceSessionListener, (Long) -> GateVerdict) -> VoiceRuntime)? = null
+        internal var testMuseTokenKeeperFactory: ((MuseStore, () -> VoiceRoute, () -> Boolean, () -> Unit) -> MuseTokenKeeper)? = null
+        internal var testBtNameGuardFactory: ((Context) -> BtNameGuard)? = null
     }
 
     /** immersive sticky: バーを隠し、端からのスワイプで一時的にだけ出す */

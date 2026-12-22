@@ -64,6 +64,7 @@ class DaidaiController(
     private val renderUnread: (Int) -> Unit = {},
     /** ホストへ既読を伝える(最新の通知の id)。ブロッキングの通信を UI スレッドで行わないこと(`KioskSync.ackDaidai`)。失敗は呼び出し側が捨てる */
     private val sendAck: (String) -> Unit = {},
+    private val availability: () -> VoiceAvailability = { VoiceAvailability.forBridgeOnly(settings()) },
 ) : PageListener {
     private var tracker = NoticeTracker()
     private var lux: Float? = null
@@ -92,8 +93,12 @@ class DaidaiController(
     /** 音声セッション(T6 以降)が入場・退場を受け取る口 */
     var entryListener: DaidaiEntryListener? = null
 
-    /** ブリッジが設定済みか(未設定ならマイクは起動しない) */
-    val configured: Boolean get() = settings().isConfigured()
+    /** 現在の音声経路が開始可能か(未設定・未接続ならマイクは起動しない) */
+    val configured: Boolean get() = availability().canStart
+
+    fun refreshUi() {
+        if (started) render(buildUi())
+    }
 
     init {
         pages.addListener(this)
@@ -275,10 +280,9 @@ class DaidaiController(
         const val READ_AFTER_MS = 2_000L
     }
 
-    /** B の表示データ。最新の通知 1 件と「他 N 件」、通知のポーズ、未設定の案内。音声の状態は T6 以降が足す */
     private fun buildUi(): DaidaiUiState {
         val notices = tracker.notices
-        return DaidaiUiState.forSettings(configured).copy(
+        return DaidaiUiState.forAvailability(availability()).copy(
             noticePose = tracker.avatarPose,
             notice = tracker.latestNotice,
             moreNotices = (notices.size - 1).coerceAtLeast(0),

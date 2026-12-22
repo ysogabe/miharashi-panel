@@ -1,5 +1,7 @@
 package io.github.ysogabe.miharashi.panel
 
+import io.github.ysogabe.miharashi.panel.muse.MuseText
+
 /** アバターのポーズの語彙(設計書 §5.5、O-6)。ホストの `avatar_pose` と揃える。 */
 object DaidaiPose {
     const val IDLE = "idle"
@@ -52,7 +54,11 @@ object DaidaiText {
         null -> null
         BrainEgress.HOST -> "このホストで答えます(外へは送りません)"
         BrainEgress.LAN -> "LAN の別の機械に送ります"
-        BrainEgress.CLOUD -> if (brain.name == BrainName.DAIDAI) "だいだい(クラウド)に送ります" else "クラウドに送ります"
+        BrainEgress.CLOUD -> when (brain.name) {
+            BrainName.DAIDAI -> "だいだい(クラウド)に送ります"
+            BrainName.MUSE -> MuseText.BRAIN_NOTICE_MUSE
+            BrainName.OTHER -> "クラウドに送ります"
+        }
         BrainEgress.UNKNOWN -> "外へ送られる場合があります"
     }
 

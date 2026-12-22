@@ -17,6 +17,8 @@ import android.view.View
 import android.view.ViewConfiguration
 import android.view.ViewOutlineProvider
 import android.widget.FrameLayout
+import io.github.ysogabe.miharashi.panel.muse.MuseGuideKind
+import io.github.ysogabe.miharashi.panel.muse.MuseText
 
 /**
  * 画面 B(だいだい連携画面)の描画(設計書 §5.6)。文字や図形は Canvas で描き、アバターの動画だけ子の `TextureView` に任せる。
@@ -209,7 +211,7 @@ class DaidaiView(
         drawHeader(c, lay, s)
         avatars.draw(c, displayPose(s), lay.avatar, avatarColors())
         if (guide != SetupGuide.NONE) {
-            drawGuide(c, lay, guide)
+            drawGuide(c, lay, guide, s.museGuide)
             return
         }
         lay.card?.let { drawCard(c, lay, it, s, p) }
@@ -282,21 +284,39 @@ class DaidaiView(
     // ---- 状態チップ + 認識結果
 
     private fun drawStatus(c: Canvas, lay: DaidaiLayout, s: DaidaiUiState, p: Prepared) {
-        val color = stateColor(s.voice)
-        val chip = lay.chip
+        val label: String
+        val color: Int
+        if (s.voice == VoiceState.IDLE && s.prepPhase != VoicePrepPhase.NONE) {
+            label = if (s.prepPhase == VoicePrepPhase.WAKING_VM) MuseText.STATE_WAKING_VM else MuseText.STATE_CONNECTING
+            color = WARN
+        } else {
+            label = DaidaiText.stateLabel(s.voice)
+            color = stateColor(s.voice)
+        }
+        val size = lay.px(22f)
+        bold.textSize = size
+        val labelW = bold.measureText(label)
+        val neededW = labelW + lay.px(28f)
+        val chip = if (neededW > lay.chip.width) {
+            Box(lay.chip.left, lay.chip.top, minOf(lay.transcript.right, lay.chip.left + neededW), lay.chip.bottom)
+        } else {
+            lay.chip
+        }
         fillBox(c, chip, PANEL, chip.height / 2)
         stroke.color = color
         stroke.strokeWidth = lay.px(2f)
         rect.set(chip.left, chip.top, chip.right, chip.bottom)
         c.drawRoundRect(rect, chip.height / 2, chip.height / 2, stroke)
-        val size = lay.px(22f)
-        text(c, DaidaiText.stateLabel(s.voice), chip.centerX, chip.centerY + size * 0.35f, size, color, bold, Paint.Align.CENTER)
+        text(c, label, chip.centerX, chip.centerY + size * 0.35f, size, color, bold, Paint.Align.CENTER)
         if (p.transcript.isNotEmpty()) {
-            val tb = lay.transcript
-            val tsize = lay.px(22f)
-            regular.textSize = tsize
-            val line = TextFitter.ellipsize("「${p.transcript}」", tb.width) { regular.measureText(it) }
-            text(c, line, tb.left, tb.centerY + tsize * 0.35f, tsize, FG, regular)
+            val tbLeft = maxOf(lay.transcript.left, chip.right + lay.px(16f))
+            val tbW = lay.transcript.right - tbLeft
+            if (tbW > 0f) {
+                val tsize = lay.px(22f)
+                regular.textSize = tsize
+                val line = TextFitter.ellipsize("「${p.transcript}」", tbW) { regular.measureText(it) }
+                text(c, line, tbLeft, lay.transcript.centerY + tsize * 0.35f, tsize, FG, regular)
+            }
         }
     }
 
@@ -312,15 +332,21 @@ class DaidaiView(
 
     private fun drawReply(c: Canvas, lay: DaidaiLayout, s: DaidaiUiState, p: Prepared) {
         val box = lay.reply
+        val errMsg = s.museError?.let { MuseText.errorMessage(it) } ?: DaidaiText.errorMessage(s.error)
         if (s.voice == VoiceState.ERROR) {
-            drawErrorBubble(c, lay, box, DaidaiText.errorMessage(s.error))
+            drawErrorBubble(c, lay, box, errMsg)
             return
         }
         // 返答音声の失敗など、返答テキストがあるのにエラーが付いているとき: テキストを残し、下に固定文言を小さく併記する
-        val note = if (s.error != null) DaidaiText.errorMessage(s.error) else null
+        val note = if (s.error != null || s.museError != null) errMsg else null
         if (p.reply.isNotEmpty()) {
-            val fit = fitReply(lay, p.reply, box.width)
             val top = box.top + lay.px(4f)
+            val fit = if (s.inCall && s.brainNotice != null) {
+                val availH = (lay.brainNotice.top - lay.px(4f)) - top
+                fitReplyWithinHeight(lay, p.reply, box.width, availH)
+            } else {
+                fitReply(lay, p.reply, box.width)
+            }
             drawLines(c, fit, box.left, top, FG, regular)
             if (note != null) {
                 val textBottom = top + fit.size * DaidaiLayout.LINE_HEIGHT * fit.lines.size
@@ -332,7 +358,7 @@ class DaidaiView(
             drawReplyNote(c, lay, box, box.top + lay.px(4f), note)
             return
         }
-        if (s.voice == VoiceState.IDLE || s.voice == VoiceState.LISTENING) {
+        if ((s.voice == VoiceState.IDLE && s.prepPhase == VoicePrepPhase.NONE) || s.voice == VoiceState.LISTENING) {
             val size = lay.px(32f)
             text(c, DaidaiText.HINT, box.left, box.top + lay.px(8f) + size, size, MUTED, bold)
         }
@@ -365,6 +391,23 @@ class DaidaiView(
             regular.measureText(t)
         }
 
+    private fun fitReplyWithinHeight(lay: DaidaiLayout, str: String, width: Float, availH: Float): TextFitter.Fit {
+        val sizes = DaidaiLayout.REPLY_SIZES.map { lay.px(it) }
+        val measure: (Float, String) -> Float = { size, t -> regular.textSize = size; regular.measureText(t) }
+        for (size in sizes) {
+            val maxLines = minOf(DaidaiLayout.REPLY_MAX_LINES, maxOf(1, (availH / (size * DaidaiLayout.LINE_HEIGHT)).toInt()))
+            val w = TextFitter.wrap(str, width, maxLines) { measure(size, it) }
+            if (!w.more) return TextFitter.Fit(size, w.lines, false)
+        }
+        val size = sizes.last()
+        val maxLines = minOf(DaidaiLayout.REPLY_MAX_LINES, maxOf(1, (availH / (size * DaidaiLayout.LINE_HEIGHT)).toInt()))
+        val w = TextFitter.wrap(str, width, maxLines) { measure(size, it) }
+        val lines = w.lines.toMutableList()
+        if (lines.isEmpty()) return TextFitter.Fit(size, lines, false)
+        lines[lines.lastIndex] = TextFitter.ellipsize(lines.last(), width, forced = true) { measure(size, it) }
+        return TextFitter.Fit(size, lines, true)
+    }
+
     /** アバターの方へしっぽの出た吹き出しに、固定の文言を出す */
     private fun drawErrorBubble(c: Canvas, lay: DaidaiLayout, box: Box, message: String) {
         val pad = lay.padding
@@ -391,8 +434,26 @@ class DaidaiView(
 
     // ---- 未設定・権限なしの案内
 
-    private fun drawGuide(c: Canvas, lay: DaidaiLayout, guide: SetupGuide) {
+    private fun drawGuide(c: Canvas, lay: DaidaiLayout, guide: SetupGuide, museGuide: MuseGuideKind?) {
         val box = lay.guide
+        if (guide == SetupGuide.NOT_CONFIGURED && museGuide != null) {
+            val titleFit = TextFitter.fit(
+                MuseText.guideTitle(museGuide),
+                box.width,
+                3,
+                listOf(lay.px(32f), lay.px(26f), lay.px(22f)),
+            ) { sz, t -> bold.textSize = sz; bold.measureText(t) }
+            drawLines(c, titleFit, box.left, box.top, FG, bold)
+            val bodyTop = box.top + titleFit.size * DaidaiLayout.LINE_HEIGHT * titleFit.lines.size + lay.px(16f)
+            val fit = TextFitter.fit(
+                MuseText.guideBody(museGuide),
+                box.width,
+                DaidaiLayout.GUIDE_MAX_LINES,
+                DaidaiLayout.GUIDE_SIZES.map { lay.px(it) },
+            ) { size, t -> regular.textSize = size; regular.measureText(t) }
+            drawLines(c, fit, box.left, bodyTop, MUTED, regular)
+            return
+        }
         val titleSize = lay.px(32f)
         text(c, DaidaiText.guideTitle(guide), box.left, box.top + titleSize, titleSize, FG, bold)
         val fit = TextFitter.fit(DaidaiText.guideBody(guide), box.width, DaidaiLayout.GUIDE_MAX_LINES,
@@ -423,10 +484,14 @@ class DaidaiView(
     }
 
     /**
-     * ERROR 表示のタップ(再試行)。**利用者のタップだけ**が呼ぶ。ERROR 以外の状態のタップは無視する
-     * (B のタップは、ERROR のときだけ意味を持つ)。
+     * ERROR 表示のタップ(再試行)。**利用者のタップだけ**が呼ぶ。
      */
     var onErrorTap: (() -> Unit)? = null
+
+    /**
+     * ERROR 以外の状態でのタップ(Muse 直結では返答中の割り込み)。
+     */
+    var onVoiceTap: (() -> Unit)? = null
 
     private var downX = 0f
     private var downY = 0f
@@ -450,7 +515,9 @@ class DaidaiView(
             MotionEvent.ACTION_UP -> {
                 val tap = tracking && e.eventTime - downTime <= ViewConfiguration.getTapTimeout() * 2L
                 tracking = false
-                if (tap && uiState.voice == VoiceState.ERROR) onErrorTap?.invoke()
+                if (tap) {
+                    if (uiState.voice == VoiceState.ERROR) onErrorTap?.invoke() else onVoiceTap?.invoke()
+                }
             }
             MotionEvent.ACTION_CANCEL, MotionEvent.ACTION_POINTER_DOWN -> tracking = false
         }

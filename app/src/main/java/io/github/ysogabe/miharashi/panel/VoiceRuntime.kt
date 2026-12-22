@@ -1,6 +1,9 @@
 package io.github.ysogabe.miharashi.panel
 
+import io.github.ysogabe.miharashi.panel.muse.MuseErrorKind
 import java.util.concurrent.Executor
+
+enum class VoicePrepPhase { NONE, CONNECTING, WAKING_VM }
 
 /**
  * マイク(設計書 §5.4)。実体は T8 の `MicAudioSource`(`AudioRecord`、16 kHz / mono / PCM16)。
@@ -128,6 +131,9 @@ data class VoiceSnapshot(
      * 0 は確認が要らない(旧ホスト・`host`・作成前)。
      */
     val brainAck: Int = 0,
+    val prepPhase: VoicePrepPhase = VoicePrepPhase.NONE,
+    val inCall: Boolean = false,
+    val museError: MuseErrorKind? = null,
 ) {
     override fun toString() = "VoiceSnapshot(state=$state, transcript=${transcript.length}chars, reply=${reply.length}chars, " +
         "error=$error, mic=$micActive, active=$active, preparing=$preparing, brain=$brain)"

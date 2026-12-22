@@ -129,6 +129,7 @@ class PanelActivityConversationTest {
         shadowOf(context.getSystemService(KeyguardManager::class.java)).setKeyguardLocked(true)
         context.getSharedPreferences("panel", Context.MODE_PRIVATE).edit().apply {
             // パネルの接続先(url/token)は入れない: キオスクの同期を始めず、通信しない。だいだいの接続はフェイクの runtime が受ける
+            putString("voice_route", "bridge")
             putString("daidai_url", "http://127.0.0.1:8800")
             putString("daidai_token", "bridge-token-0123456789")
             prefs()

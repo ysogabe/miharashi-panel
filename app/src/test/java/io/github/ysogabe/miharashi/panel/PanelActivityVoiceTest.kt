@@ -103,6 +103,7 @@ class PanelActivityVoiceTest {
     private fun start(configured: Boolean, prefs: Context.() -> Unit = {}): Fixture {
         shadowOf(context.getSystemService(KeyguardManager::class.java)).setKeyguardLocked(true)
         val edit = context.getSharedPreferences("panel", Context.MODE_PRIVATE).edit()
+            .putString("voice_route", "bridge")
         if (configured) {
             edit.putString("url", "http://192.168.0.132:8790").putString("token", "panel-token-0123456789")
                 .putString("daidai_url", "http://192.168.0.132:8800").putString("daidai_token", "bridge-token-0123456789")

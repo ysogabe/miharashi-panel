@@ -2,4 +2,13 @@
 <!-- キオスク(miharashi)の API は LAN 内の平文 http。接続先は設定で決めた 1 つだけ。 -->
 <network-security-config>
     <base-config cleartextTrafficPermitted="true" />
+    <!-- Muse 直結の相手は TLS だけで本人確認するため、平文禁止・システム CA のみ信頼(設計書 §5.7) -->
+    <domain-config cleartextTrafficPermitted="false">
+        <domain includeSubdomains="false">api.muse.ai</domain>
+        <domain includeSubdomains="false">hatch-api.meta.ai</domain>
+        <domain includeSubdomains="false">hatch.metaaivm.com</domain>
+        <trust-anchors>
+            <certificates src="system" />
+        </trust-anchors>
+    </domain-config>
 </network-security-config>

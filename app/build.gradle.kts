@@ -43,7 +43,11 @@ android {
 }
 
 dependencies {
-    // 依存は最小にする(設計書 §5.6)。HTTP は HttpURLConnection、JSON は Android 標準の org.json。
+    // Muse 直結の例外依存(設計書 §3.5)。版は固定し gradle/verification-metadata.xml で sha256 を検証する。
+    implementation("com.squareup.okhttp3:okhttp:4.12.0")
+    implementation("org.bouncycastle:bcprov-jdk18on:1.80.2")
+    implementation("org.jetbrains.kotlinx:kotlinx-coroutines-core:1.9.0")
+    implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.9.0")
     testImplementation("junit:junit:4.13.2")
     testImplementation("org.robolectric:robolectric:4.14.1")
     // android.jar の org.json はスタブなので、JVM の単体テストでは本物を使う

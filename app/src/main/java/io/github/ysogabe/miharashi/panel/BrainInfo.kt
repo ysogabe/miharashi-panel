@@ -29,6 +29,7 @@ enum class BrainEgress {
  */
 enum class BrainName {
     DAIDAI,
+    MUSE,
     OTHER,
     ;
 

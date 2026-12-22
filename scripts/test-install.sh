@@ -23,6 +23,15 @@ cat > "$WORK/bin/adb" <<'EOF'
 #   kill    = 一時ファイルに 3 行書いたところで接続が落ち、端末側の後始末も走らない(adb は非ゼロ)
 echo "adb $*" >> "$FAKE_DIR/calls.log"
 case "$*" in
+    *"cat > files/muse/sdk_token.in.tmp"*)
+        dev="$FAKE_DIR/dev"
+        mkdir -p "$dev/files/muse"
+        inner=${2#run-as * }
+        case "${FAKE_SDK_WRITE_FAIL:-}" in
+            partial) head -c 10 | (cd "$dev" && eval "$inner"); exit 1 ;;
+            *) (cd "$dev" && eval "$inner") || exit 1 ;;
+        esac
+        cp "$dev/files/muse/sdk_token.in" "$FAKE_DIR/written_sdk_token.in" ;;
     *"cat > shared_prefs/panel.xml.new"*)
         dev="$FAKE_DIR/dev"
         mkdir -p "$dev/shared_prefs"
@@ -409,6 +418,86 @@ expect_status 2
 run "知らないオプション" -- --nope
 expect_status 2
 run "値なし" -- --daidai-url
+expect_status 2
+expect_no_adb
+
+# ---- 19. --voice-route
+for r in muse bridge off; do
+    run "voice-route $r" FAKE_PANEL_XML="$WORK/existing.xml" -- --voice-route "$r"
+    expect_status 0
+    expect_written_has "<string name=\"voice_route\">$r</string>"
+    expect_written_has "<string name=\"url\">http://old-panel.example:8790</string>"
+    expect_count "name=\"voice_route\"" 1
+done
+cat > "$WORK/existing-route.xml" <<EOF
+<?xml version='1.0' encoding='utf-8' standalone='yes' ?>
+<map>
+    <string name="voice_route">bridge</string>
+    <string name="url">http://old-panel.example:8790</string>
+</map>
+EOF
+run "voice-route の差し替え" FAKE_PANEL_XML="$WORK/existing-route.xml" -- --voice-route off
+expect_status 0
+expect_written_has "<string name=\"voice_route\">off</string>"
+expect_written_lacks ">bridge<"
+expect_count "name=\"voice_route\"" 1
+for bad in auto '' invalid MUSE; do
+    run "voice-route 不正 '$bad'" -- --voice-route "$bad"
+    expect_status 2
+    expect_no_adb
+done
+
+# ---- 20. --muse-sdk-token-file (AC22)
+MUSE_TOKEN="mgst_AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA0"
+printf '%s\n' "$MUSE_TOKEN" > "$WORK/muse.token"
+run "muse-sdk-token 正常(単独)" -- --muse-sdk-token-file "$WORK/muse.token"
+expect_status 0
+expect_not_written
+if [ -f "$WORK/fake/written_sdk_token.in" ] && [ "$(cat "$WORK/fake/written_sdk_token.in")" = "$MUSE_TOKEN" ]; then
+    ok "sdk_token.in に 48 バイトのトークンが書かれた"
+else
+    ng "sdk_token.in の内容が違う"
+fi
+if [ "$(wc -c < "$WORK/fake/written_sdk_token.in" | tr -d ' ')" = 48 ]; then
+    ok "sdk_token.in は改行なしの 48 バイト"
+else
+    ng "sdk_token.in のサイズが 48 ではない"
+fi
+expect_calls_lack "$MUSE_TOKEN"
+if grep -qF "$MUSE_TOKEN" "$WORK/out" "$WORK/err"; then ng "標準出力/エラーに Muse トークンが出た"; else ok "標準出力/エラーに出ない"; fi
+
+run "muse-sdk-token 途中切断" FAKE_SDK_WRITE_FAIL=partial -- --muse-sdk-token-file "$WORK/muse.token"
+expect_status 1
+if [ -e "$WORK/fake/written_sdk_token.in" ] || [ -e "$WORK/fake/dev/files/muse/sdk_token.in.tmp" ]; then
+    ng "途中切断でファイルまたは一時ファイルが残った"
+else
+    ok "途中切断でファイルも一時ファイルも残らない"
+fi
+
+run "muse-sdk-token dry-run" -- --dry-run --muse-sdk-token-file "$WORK/muse.token"
+expect_status 0
+expect_no_adb
+if grep -qF "$MUSE_TOKEN" "$WORK/out" "$WORK/err"; then ng "dry-run が Muse トークンを表示した"; else ok "dry-run は Muse トークンを表示しない"; fi
+if grep -qF '***' "$WORK/out"; then ok "dry-run は Muse トークンを伏せ字にする"; else ng "dry-run に伏せ字がない"; fi
+
+printf 'mgst_short\n' > "$WORK/muse-short.token"
+run "muse-sdk-token 短い" -- --muse-sdk-token-file "$WORK/muse-short.token"
+expect_status 2
+expect_no_adb
+
+BAD_LAST="mgst_AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA1"
+printf '%s\n' "$BAD_LAST" > "$WORK/muse-badlast.token"
+run "muse-sdk-token 末尾文字不正" -- --muse-sdk-token-file "$WORK/muse-badlast.token"
+expect_status 2
+expect_no_adb
+if grep -qF "$BAD_LAST" "$WORK/err"; then ng "エラーに不正トークン値が出た"; else ok "エラーに不正トークン値が出ない"; fi
+
+: > "$WORK/muse-empty.token"
+run "muse-sdk-token 空" -- --muse-sdk-token-file "$WORK/muse-empty.token"
+expect_status 2
+expect_no_adb
+
+run "muse-sdk-token 存在しない" -- --muse-sdk-token-file "$WORK/no-such-muse.token"
 expect_status 2
 expect_no_adb
 

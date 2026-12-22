@@ -1,5 +1,8 @@
 package io.github.ysogabe.miharashi.panel
 
+import io.github.ysogabe.miharashi.panel.muse.MuseErrorKind
+import io.github.ysogabe.miharashi.panel.muse.MuseGuideKind
+
 /**
  * 音声セッションの**表示用**の状態(設計書 §5.5)。B の描画と、`VoiceSession`(T6)が画面へ渡す状態の列挙。
  * T6 の状態機械は `PREPARING` / `DONE` を含む内部状態を別に持ち、画面へ渡す前にこの列挙へ変換する:
@@ -78,16 +81,25 @@ data class DaidaiUiState(
      * 外へ出ない脳(旧ホスト・`host`)は 0 で、何も返さない。
      */
     val brainAck: Int = 0,
+    val prepPhase: VoicePrepPhase = VoicePrepPhase.NONE,
+    val inCall: Boolean = false,
+    val museGuide: MuseGuideKind? = null,
+    val museError: MuseErrorKind? = null,
 ) {
     /**
-     * 作成の応答を受けてから録音が終わるまで(準備中・合図の再生中・聞き取り中・認識中・マイクが録音中)、途切れずに出す、どこへ送るかの表記(R15)。
+     * 作成の応答を受けてから録音が終わるまで(準備中・通話中・合図の再生中・聞き取り中・認識中・マイクが録音中)、途切れずに出す、どこへ送るかの表記(R15)。
      * それ以外(待機・応答待ち・返答中・エラー)と、脳が分からないとき(旧ホスト・作成前)は null。
      */
     val brainNotice: String?
-        get() = if (preparing || voice == VoiceState.LISTENING || voice == VoiceState.HEARING || micActive || cuePlaying) DaidaiText.brainNotice(brain) else null
+        get() = if (preparing || inCall || voice == VoiceState.LISTENING || voice == VoiceState.HEARING || micActive || cuePlaying) DaidaiText.brainNotice(brain) else null
 
     /** アバターのポーズ(§5.5 の対応。通知のポーズは待機中のカード表示のときだけ使う。合図の再生中は talking) */
-    val avatarPose: String get() = if (cuePlaying) DaidaiPose.TALKING else DaidaiText.pose(voice, noticePose, notice != null)
+    val avatarPose: String
+        get() = when {
+            cuePlaying -> DaidaiPose.TALKING
+            voice == VoiceState.IDLE && prepPhase != VoicePrepPhase.NONE -> DaidaiPose.WORKING
+            else -> DaidaiText.pose(voice, noticePose, notice != null)
+        }
 
     /** 画面全体に出す案内。権限なしのエラーは、`setup` が空でも権限の案内にする */
     val guide: SetupGuide
@@ -104,6 +116,10 @@ data class DaidaiUiState(
         /** 設定を読んだだけの状態。未設定なら案内、設定済みなら待機中 */
         fun forSettings(configured: Boolean) =
             DaidaiUiState(setup = if (configured) SetupGuide.NONE else SetupGuide.NOT_CONFIGURED)
+
+        fun forAvailability(avail: VoiceAvailability) =
+            if (avail.canStart) DaidaiUiState(setup = SetupGuide.NONE, museGuide = null)
+            else DaidaiUiState(setup = SetupGuide.NOT_CONFIGURED, museGuide = avail.museGuide)
     }
 }
 
