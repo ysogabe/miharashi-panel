@@ -57,6 +57,8 @@ data class KioskStatus(
     val keys: Map<String, String?>? = null,
     /** だいだい連携の通知(設計書 §5.3)。`daidai` を返さない本体、または壊れたブロックでは null */
     val daidai: DaidaiInfo? = null,
+    /** ローカル LLM の要約(miharashi #55)。`llm` を返さない本体(古いか、本体で無効)では null で、何も出さない */
+    val llm: LlmInfo? = null,
 ) {
     val currentScreen: ScreenInfo? get() = current?.let { screens.getOrNull(it) }
 
@@ -117,6 +119,7 @@ data class KioskStatus(
                 keys = keys?.let { k -> KEY_NAMES.associateWith { k.optStringOrNull(it) } },
                 // 外部入力。壊れていても status 全体は読めたものとして、daidai だけ null にする
                 daidai = DaidaiInfo.parse(o.opt("daidai")),
+                llm = LlmInfo.parse(o.opt("llm")),
             )
         }
 
