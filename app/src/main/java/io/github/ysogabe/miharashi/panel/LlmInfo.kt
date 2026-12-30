@@ -24,11 +24,19 @@ data class LlmInfo(
     val paused: Boolean = false,
     /** 異常のある id */
     val faults: List<String> = emptyList(),
+    /** 応答している最中のモデルの id。本体が分からない(古い本体を含む)ときは null で、「応答中」とも「待機中」とも言わない */
+    val responding: List<String>? = null,
 ) {
     /** 大事なものを先に置く(幅に収まらないときは後ろから切れる) */
     fun summary(): LlmSummary {
         if (state == LlmState.UNAVAILABLE) return LlmSummary("LLM 取得できない", LlmTone.WARN)
-        val running = active?.let { "実行中 $it" }
+        val running = active?.let {
+            when (responding?.contains(it)) {
+                true -> "応答中 $it"
+                false -> "待機中 $it"
+                null -> "実行中 $it"
+            }
+        }
         if (state == LlmState.WARN || faults.isNotEmpty()) {
             // 異常の id が無い warn は、値が古いか、状態の分からない常駐があるとき
             val what = if (faults.isEmpty()) "状態が古いか不明" else faults.joinToString("・") { PURPOSES[it] ?: it }
@@ -58,13 +66,18 @@ data class LlmInfo(
                 else -> null
             }
             if (o == null || state == null) return LlmInfo(LlmState.UNAVAILABLE)
-            val faults = o.opt("faults") as? JSONArray
             return LlmInfo(
                 state = state,
                 active = name(o.opt("active")),
                 paused = o.opt("paused") == true,
-                faults = (0 until minOf(faults?.length() ?: 0, MAX_FAULTS)).mapNotNull { name(faults?.opt(it)) }.distinct(),
+                faults = names(o.opt("faults")) ?: emptyList(),
+                responding = names(o.opt("responding")),
             )
+        }
+
+        /** 配列でなければ null */
+        private fun names(v: Any?): List<String>? = (v as? JSONArray)?.let { a ->
+            (0 until minOf(a.length(), MAX_FAULTS)).mapNotNull { name(a.opt(it)) }.distinct()
         }
 
         private fun name(v: Any?): String? =
