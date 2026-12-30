@@ -52,6 +52,16 @@ class LlmInfoTest {
         assertEquals(LlmSummary("LLM 取得できない", LlmTone.WARN), summary("""{"state":"unavailable","active":null,"paused":false,"faults":[]}"""))
     }
 
+    @Test fun saysRespondingOnlyWhenTheKioskKnows() {
+        fun text(responding: String) = summary("""{"state":"ok","active":"big-model","paused":true$responding}""").text
+        assertEquals("LLM 応答中 big-model(常駐は一時停止中)", text(""","responding":["big-model"]"""))
+        assertEquals("LLM 待機中 big-model(常駐は一時停止中)", text(""","responding":[]"""))
+        assertEquals("別のモデルの応答を、このモデルのものにしない", "LLM 待機中 big-model(常駐は一時停止中)", text(""","responding":["other"]"""))
+        for (unknown in listOf("", ""","responding":null""", ""","responding":true"""))
+            assertEquals("LLM 実行中 big-model(常駐は一時停止中)", text(unknown))
+        assertEquals("LLM 正常", summary("""{"state":"ok","responding":[]}""").text)
+    }
+
     @Test fun brokenBlocksNeverLookHealthyNorBreakTheStatus() {
         for (bad in listOf("\"ok\"", "[]", "3", "{}", """{"state":"great"}""", """{"state":1}""", """{"state":null}""")) {
             assertEquals(bad, LlmInfo(LlmState.UNAVAILABLE), parse(bad))
@@ -93,11 +103,11 @@ class LlmInfoTest {
         val long = "m".repeat(LlmInfo.MAX_NAME)
         val cases = mapOf(
             "ok" to LlmInfo(LlmState.OK),
-            "active" to LlmInfo(LlmState.OK, active = "big-model-q4_k_m", paused = true),
+            "active" to LlmInfo(LlmState.OK, active = "big-model-q4_k_m", paused = true, responding = listOf("big-model-q4_k_m")),
             "paused" to LlmInfo(LlmState.OK, paused = true),
             "warn" to LlmInfo(LlmState.WARN, faults = listOf("speech", "vl")),
             "unavailable" to LlmInfo(LlmState.UNAVAILABLE),
-            "long" to LlmInfo(LlmState.WARN, active = long, paused = true, faults = List(LlmInfo.MAX_FAULTS) { "$it$long" }),
+            "long" to LlmInfo(LlmState.WARN, active = long, paused = true, responding = listOf(long), faults = List(LlmInfo.MAX_FAULTS) { "$it$long" }),
         )
         for ((name, llm) in cases) {
             val px = draw(base.copy(llm = llm), name)
