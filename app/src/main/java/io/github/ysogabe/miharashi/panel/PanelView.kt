@@ -318,7 +318,12 @@ class PanelView(
             status != null && configured -> layout.screenCard.left + dp(24f) to ctr.top + dp(128f)
             else -> ctr.left + dp(24f) to ctr.top + dp(128f)
         }
-        err?.let { label(c, it, errX, errY, 16f, NG) }
+        if (err != null) {
+            label(c, err, errX, errY, 16f, NG)
+        } else if (configured && status?.menu == null) {
+            // エラーと同じ行。エラーのあいだは譲る
+            status?.llm?.let { drawLlm(c, it.summary(), errY, dim) }
+        }
 
         layout.mainKeys.forEach { drawButton(c, it, now) }
         layout.sideKeys.forEach { drawButton(c, it, now) }
@@ -477,6 +482,33 @@ class PanelView(
         }.joinToString("   ")
         label(c, detail, card.left + dp(24f), card.top + dp(92f), 20f, MUTED)
         r?.let { drawRotation(c, it, now, dim, tappable, edge) }
+    }
+
+    /** カードの中の、詳細と巡回の帯のあいだに、ローカル LLM の要約を 1 行(miharashi #55)。見るだけで、押せない */
+    private fun drawLlm(c: Canvas, s: LlmSummary, y: Float, dim: Boolean) {
+        val card = layout.screenCard
+        val color = when (s.tone) {
+            LlmTone.OK -> OK
+            LlmTone.IDLE -> ACCENT
+            LlmTone.WARN -> WARN
+        }
+        dot(c, card.left + dp(30f), y - dp(6f), if (dim) MUTED else color)
+        val width = card.width - dp(44f) - dp(20f)
+        val size = fitSize(s.text, width, 18f)
+        label(c, ellipsize(s.text, width, size), card.left + dp(44f), y, size, if (dim) MUTED else FG, bold)
+    }
+
+    /** `s` が太字の `size` で `maxWidth` に収まらなければ、後ろを「…」にする */
+    private fun ellipsize(s: String, maxWidth: Float, size: Float): String {
+        bold.textSize = dp(size)
+        if (bold.measureText(s) <= maxWidth) return s
+        var end = 0
+        while (end < s.length) {
+            val next = Graphemes.next(s, end)
+            if (bold.measureText(s.substring(0, next) + "…") > maxWidth) break
+            end = next
+        }
+        return s.substring(0, end).trimEnd() + "…"
     }
 
     /**
